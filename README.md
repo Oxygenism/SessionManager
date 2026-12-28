@@ -212,7 +212,7 @@ Everything stays on your Mac. The mod makes no network connections of its own an
 | `open` | Going to a session or to Chrome, and opening a session's folder in another app |
 | `find`, `uuidgen`, `sh`, `sed` | **Fork**: finding the conversation, and copying it under a new ID |
 | `afplay` | The sounds |
-| `sleep` | Only with a number at "Sessions shown at once": keeping the list where you scrolled it. One for each session you scroll in, for ten minutes at most |
+| `sleep` | Only with a number at "Sessions shown at once": keeping the list where you scrolled it. A session you scroll in can have several at once. Each ends after ten minutes at most, or when the session closes |
 | `osascript` | Showing a Chrome tab. It reads the numbers of the open tabs, not their titles or addresses. macOS asks you once whether Claude may control Chrome |
 | `osascript` | Waiting for the shortcut, one for each session on screen. macOS only tells it about that one key, so it sees nothing else you type. It takes about 45 MB of memory |
 | `osascript` | Choosing a new shortcut. For ten seconds at most, macOS tells it about every possible shortcut, but not about what you type |
