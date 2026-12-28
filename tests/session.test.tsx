@@ -1,0 +1,614 @@
+import { expect, mock, test } from 'claude-code/testing'
+
+const NOW = 1_800_000_000_000
+const APPS = '/h/Library/Application Support/Claude/claude-code-sessions/a/o'
+
+// One session of the app with everything it reaches: `store` is shared by all sessions, `did` is what it had done.
+const setup = async ($: any, on: any, store: Record<string, any> = {}, env: Record<string, string> = {}, files: Record<string, string> = {}, isShown = false) => {
+  const clock = mock.clock(on, { now: NOW })
+  files = { [`${APPS}/me.json`]: '{}', ...files }
+  const did: string[] = []
+  const versions: Record<string, number> = {}
+  const times: Record<string, number> = {}
+  // Its listener, while there is one, and how often it told the others.
+  const ear: { hears?: () => void; key?: () => void; told: number } = { told: 0 }
+  on('session.surfaces', () => ({ value: isShown ? ['desktop'] : [] }) as never)
+  on('session.state', (_: any, e: any) => ({ status: e.status }))
+  on('session.attach', (_: any, e: any) => ({ clientId: e.clientId }))
+  on('session.detach', (_: any, e: any) => ({ clientId: e.clientId }))
+  on('process.spawn', async function* (_: any, e: any, next: any) {
+    const isKey = e.argv[0].endsWith('osascript')
+    if (isKey) did.push(`key ${e.argv.slice(-2).join(' ')}`)
+    let wake = () => {}
+    let due = 0
+    const hears = () => {
+      due++
+      wake()
+    }
+    if (isKey) ear.key = hears
+    else ear.hears = hears
+    try {
+      while (true) {
+        while (due > 0) {
+          due--
+          yield { stream: 'stdout', text: 'x' }
+        }
+        await new Promise<void>(done => {
+          wake = done
+          next.signal.addEventListener('abort', () => done(), { once: true })
+        })
+        if (next.signal.aborted) return { value: { code: 0, signal: null } }
+      }
+    } finally {
+      if (ear.hears === hears) ear.hears = undefined
+      if (ear.key === hears) ear.key = undefined
+    }
+  } as never)
+  on('fs.stat', (_: any, e: any) => ({ value: { mtimeMs: times[e.path] ?? NOW } }) as never)
+  const count = { reads: 0, writes: 0 }
+  // What another session does just before a write of this one.
+  const other: { does?: (key: string) => void; runs?: () => Promise<void> } = {}
+  on('store.get', (_: any, e: any) => {
+    count.reads++
+    return { value: store[e.key], version: versions[e.key] ?? 0 }
+  })
+  on('store.set', (_: any, e: any) => {
+    other.does?.(e.key)
+    const version = versions[e.key] ?? 0
+    if (e.ifVersion !== undefined && e.ifVersion !== version) return { value: { isSet: false, version } }
+    count.writes++
+    store[e.key] = structuredClone(e.value)
+    versions[e.key] = version + 1
+    return { value: { isSet: true, version: version + 1 } }
+  })
+  on('store.delete', (_: any, e: any) => {
+    delete store[e.key]
+    return { value: undefined } as never
+  })
+  on('store.keys', () => ({ value: Object.keys(store) }))
+  mock.env(on, { HOME: '/h', CLAUDE_CODE_HOST_SESSION_ID: 'me', CLAUDE_CODE_ACCOUNT_UUID: 'a', CLAUDE_CODE_ORGANIZATION_UUID: 'o', ...env })
+  on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
+  on('session.usage', () => ({ value: {} }) as never)
+  on('fs.list', (_: any, e: any) => ({
+    value: Object.keys(files)
+      .filter(f => f.startsWith(`${e.path}/`))
+      .map(f => ({ name: f.slice(e.path.length + 1), kind: 'file', size: 1, mtimeMs: times[f] ?? NOW, isLink: false })),
+  }))
+  on('fs.read', (_: any, e: any) => ({ value: files[e.path] ?? '' }))
+  on('fs.exists', (_: any, e: any) => ({ value: e.path in files }))
+  on('process.run', (_: any, e: any) => {
+    if (e.argv[0].endsWith('notifyutil')) ear.told++
+    else if (!/p(grep|kill)$/.test(e.argv[0])) did.push(e.argv.join(' '))
+    return { value: { exitCode: e.argv[0].endsWith('pgrep') ? 1 : 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on('agent.list', () => ({ value: [] }) as never)
+  on('turn.abort', (_: any, e: any) => {
+    did.push(`abort ${e.turnId}`)
+    return { value: undefined }
+  })
+  on('turn.start', (_: any, e: any) => ({ turnId: e.turnId }))
+  on('turn.complete', () => ({ text: '' }))
+  on('tool.call', async () => {
+    await other.runs?.()
+    return { result: {} } as never
+  })
+  on('prompt.submit', (_: any, e: any) => {
+    did.push(`prompt ${e.text.slice(0, 8)}`)
+    return { text: e.text } as never
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const pass = async (seconds: number) => {
+    for (let i = 0; i < seconds; i++) await clock.advance(1000)
+  }
+  // Lets what was started go on, without the timer coming round.
+  const settle = async (ms = 0) => {
+    for (let i = 0; i < 30; i++) await clock.advance(i === 0 ? ms : 0)
+  }
+  const write = (path: string, json: object) => {
+    files[path] = JSON.stringify(json)
+    times[path] = (times[path] ?? NOW) + 1
+  }
+  return { store, did, count, pass, versions, other, ear, settle, write }
+}
+const start = ($: any, turnId: string) => $.turn.start({ text: 'go', turnId })
+const end = ($: any, turnId: string) => $.turn.complete({ turnId, reason: 'answer', answer: '' })
+
+test('a paused session does not run, also right after a start or when it was paused from elsewhere', async ($, on) => {
+  const { store, did, pass } = await setup($, on, { paused: { me: 'paused' } })
+  await start($, 't1')
+  await pass(6)
+  expect(did).toEqual(['abort t1'])
+  await end($, 't1')
+
+  store.paused = {}
+  await start($, 't2')
+  await pass(1)
+  store.paused = { me: 'paused' }
+  await pass(11)
+  expect(did).toEqual(['abort t1', 'abort t2'])
+})
+
+test('only the person wakes a paused session', async ($, on) => {
+  const { store, did } = await setup($, on, { paused: { me: 'paused' } })
+  for (const kind of ['sdk', 'unclassified', 'task-notification', 'scheduled-trigger', 'peer-send-message', 'plugin', undefined]) {
+    await $.prompt.submit({ text: 'news', ...(kind && { origin: { kind } }) } as never)
+    expect(store.paused).toEqual({ me: 'paused' })
+  }
+  await start($, 't1')
+  expect(did.at(-1)).toBe('abort t1')
+  await end($, 't1')
+  for (const kind of ['composer', 'bridge']) {
+    store.paused = { me: 'paused' }
+    await $.prompt.submit({ text: 'go on', origin: { kind } } as never)
+    expect(store.paused).toEqual({})
+    await start($, kind)
+    expect(did).not.toContain(`abort ${kind}`)
+    await end($, kind)
+  }
+})
+
+test('a resumed turn that fails at once does not leave the session resuming', async ($, on) => {
+  const { store, did, pass } = await setup($, on, { paused: { me: 'resume' } })
+  await pass(1)
+  expect(did).toEqual(['prompt Continue'])
+  await start($, 't1')
+  await end($, 't1')
+  expect(store.paused).toEqual({})
+  // And it can be paused and resumed again.
+  store.paused = { me: 'resume' }
+  await pass(11)
+  expect(did).toEqual(['prompt Continue', 'prompt Continue'])
+})
+
+test('a claude that a command of the session started leaves the session alone', async ($, on) => {
+  const { store, did, count, pass } = await setup($, on, { paused: { me: 'resume' } }, { CLAUDE_CODE_CHILD_SESSION: '1' })
+  await start($, 't1')
+  await pass(6)
+  expect(did).toEqual([])
+  expect(store.paused).toEqual({ me: 'resume' })
+  expect(count).toEqual({ reads: 0, writes: 0 })
+})
+
+test('what a background job was doing is forgotten once it ended', async ($, on) => {
+  const { store, pass } = await setup($, on)
+  await start($, 't1')
+  await $.tool.call({ tool: 'Bash', command: 'x', description: 'Build it', run_in_background: true } as never)
+  await end($, 't1')
+  await pass(2)
+  expect(store['turn:me']).toMatchObject({ step: 'Building it' })
+  await pass(20)
+  expect(store['turn:me']).toBe(undefined)
+})
+
+test('one session scans, the others read the board, and nothing is written while nothing changes', async ($, on) => {
+  const files = { [`${APPS}/local_x.json`]: JSON.stringify({ title: 'Asks', cwd: '/garden', standingAsk: { at: NOW - 5 } }) }
+  const { store, count, pass } = await setup($, on, {}, {}, files)
+  await pass(11)
+  expect(store.board.notes.map((n: any) => n.id)).toEqual(['local_x'])
+  count.reads = count.writes = 0
+  await pass(10)
+  // The claim alone.
+  expect(count.writes).toBe(1)
+
+  // Another session keeps claiming the board.
+  let later = NOW
+  count.reads = 0
+  for (let i = 0; i < 4; i++) {
+    store.board = { ...store.board, at: (later += 10_000) + 20_000 }
+    await pass(10)
+  }
+  // The board and whether it is paused.
+  expect(count.reads).toBe(8)
+})
+
+test('two sessions that write at once both get through', async ($, on) => {
+  const { store, versions, other } = await setup($, on, { paused: { me: 'paused' } })
+  // The other one pauses itself just as this one takes its own pause out.
+  other.does = key => {
+    if (key !== 'paused') return
+    other.does = undefined
+    store.paused = { ...store.paused, other: 'paused' }
+    versions.paused = (versions.paused ?? 0) + 1
+  }
+  await $.prompt.submit({ text: 'go on', origin: { kind: 'composer' } } as never)
+  expect(store.paused).toEqual({ other: 'paused' })
+})
+
+test('leftovers are taken out, but a session paused long ago stays paused', async ($, on) => {
+  const store = { scan: {}, seen: {}, 'step:old': {}, 'turn:gone': {}, 'turn:here': {}, dismissed: { gone: 1, local_x: 1 }, paused: { gone: 'paused', local_x: 'paused' }, folded: ['local_x'] }
+  const files = {
+    [`${APPS}/local_x.json`]: JSON.stringify({ title: 'X' }),
+    '/h/.claude/sessions/12.json': JSON.stringify({ hostSessionId: 'here', status: 'busy' }),
+  }
+  const { pass } = await setup($, on, store, {}, files)
+  await pass(1)
+  expect(Object.keys(store).sort()).toEqual(['board', 'dismissed', 'folded', 'paused', 'records', 'turn:here'])
+  expect(store.dismissed).toEqual({ local_x: 1 } as never)
+  expect(store.paused).toEqual({ local_x: 'paused' } as never)
+})
+
+test('an unknown motion leaves the bar standing, and only a number goes to the script for Chrome', async ($, on) => {
+  on('clock.now', () => ({ value: 1 }))
+  const row = (id: string, tab: string) => ({ id, title: id, project: 'p', kind: 'working', at: 1, step: '', body: 'juggle', detail: '', isBackground: false, isCurrent: false, canPause: true, isChrome: true, tab })
+  const state: Record<string, unknown> = { notes: { shape: 'notes-7', value: [row('good', '42'), row('bad', '-e do shell script "id"')] } }
+  on('state.get', (_, e) => ({ value: { value: state[e.key], version: 1 } }))
+  const ran: string[] = []
+  on('process.run', (_, e) => {
+    ran.push(`${e.argv[0]} ${e.argv.at(-1)}`)
+    return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  const props = { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, bodyColumns: 120, scroll: { offset: 0, bodyRows: 10 }, view: {} }
+  const bar = await $.ui.mount({ plugin: 'session-notifications', component: 'AbovePrompt', requestId: 'above', surface: 'desktop', props } as never)
+  expect(await bar.find({ type: 'Button', key: 'open-good' })).toBeTruthy()
+  await bar.press({ key: 'tab-bad' })
+  expect(ran).toEqual(['/usr/bin/open Google Chrome'])
+  await bar.press({ key: 'tab-good' })
+  expect(ran.slice(1)).toEqual(['/usr/bin/osascript 42', '/usr/bin/open Google Chrome'])
+  await bar.unmount()
+})
+
+const ME = { CLAUDE_CODE_HOST_SESSION_ID: 'local_me' }
+
+test('a step is with the other sessions at once, also if another one just wrote the board', async ($, on) => {
+  const files = { [`${APPS}/local_me.json`]: JSON.stringify({ title: 'Mine' }), '/h/.claude/sessions/1.json': JSON.stringify({ hostSessionId: 'local_me', status: 'busy' }) }
+  const { store, ear, pass, settle, other, versions } = await setup($, on, {}, ME, files)
+  await pass(2)
+  await start($, 't1')
+  await settle(300)
+  expect(store.board.notes[0]).toMatchObject({ id: 'local_me', step: 'Thinking' })
+  const told = ear.told
+  other.does = key => {
+    if (key !== 'board') return
+    other.does = undefined
+    versions.board!++
+  }
+  other.runs = async () => {
+    await settle(300)
+    expect(store.board.notes[0]).toMatchObject({ step: 'Reading a.ts' })
+  }
+  await $.tool.call({ tool: 'Read', file_path: '/a.ts' } as never)
+  expect(ear.told).toBeGreaterThan(told)
+})
+
+test('only a session that is on screen, runs or is paused listens', async ($, on) => {
+  const { ear, store, pass, settle } = await setup($, on)
+  await pass(2)
+  expect(ear.hears).toBe(undefined)
+  store.board = { ...store.board, limit: 'new' }
+  await $.session.attach({ surface: 'desktop', clientId: 'c' } as never)
+  await settle()
+  expect(ear.hears).toBeTruthy()
+  await $.session.detach({ surface: 'desktop', clientId: 'c', reason: 'detach' } as never)
+  await settle()
+  expect(ear.hears).toBe(undefined)
+  await $.session.state({ status: 'busy' })
+  await settle()
+  expect(ear.hears).toBeTruthy()
+  await $.session.state({ status: 'idle' })
+  await settle()
+  expect(ear.hears).toBe(undefined)
+  store.paused = { me: 'paused' }
+  await pass(10)
+  expect(ear.hears).toBeTruthy()
+})
+
+test('a pause from another session stops the turn at once', async ($, on) => {
+  const { did, ear, store, pass, settle } = await setup($, on)
+  await pass(2)
+  await start($, 't1')
+  await settle(300)
+  store.paused = { me: 'now' }
+  ear.hears!()
+  await settle(300)
+  expect(did).toEqual(['abort t1'])
+  expect(store.paused).toEqual({ me: 'paused' })
+})
+
+test('the end of a turn, and then its question, show as soon as the files say so', async ($, on) => {
+  const proc = '/h/.claude/sessions/1.json'
+  const files = { [`${APPS}/local_me.json`]: JSON.stringify({ title: 'Mine' }), [proc]: JSON.stringify({ hostSessionId: 'local_me', status: 'busy' }) }
+  const { store, did, pass, settle, write } = await setup($, on, {}, ME, files)
+  await pass(2)
+  write(proc, { hostSessionId: 'local_me', status: 'idle' })
+  write(`${APPS}/local_me.json`, { title: 'Mine', lastTurnEdgeAt: NOW + 2000 })
+  await $.session.state({ status: 'idle' })
+  await settle(50)
+  expect(store.board.notes[0]).toMatchObject({ kind: 'done' })
+  expect(did).toEqual([])
+  write(`${APPS}/local_me.json`, { title: 'Mine', lastTurnEdgeAt: NOW + 2000, postTurnSummary: { status_category: 'blocked', needs_action: 'Which color?' } })
+  await settle(300)
+  await settle(300)
+  expect(store.board.notes[0]).toMatchObject({ kind: 'ask', detail: 'Which color?' })
+  expect(did).toEqual(['/usr/bin/afplay -v 0.5 /System/Library/Sounds/Submarine.aiff'])
+})
+
+test('the dots of a session that stops turn into its robot once', async ($, on) => {
+  const proc = '/h/.claude/sessions/1.json'
+  const files = { [`${APPS}/local_me.json`]: JSON.stringify({ title: 'Mine' }), [proc]: JSON.stringify({ hostSessionId: 'local_me', status: 'busy' }) }
+  const { store, pass, settle, write } = await setup($, on, { isOpen: true }, ME, files)
+  await pass(2)
+  const props = { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, bodyColumns: 120, scroll: { offset: 0, bodyRows: 10 }, view: {} }
+  const drawn = async (alt = '') => {
+    const bar = await $.ui.mount({ plugin: 'session-notifications', component: 'AbovePrompt', requestId: 'above', surface: 'desktop', props } as never)
+    const all = await bar.findAll({ type: 'Svg' })
+    await bar.unmount()
+    return all.map((s: any) => s.props).find((p: any) => (alt ? p.alt === alt : /^(Robot|Working)/.test(p.alt)))
+  }
+  expect((await drawn()).alt).toBe('Working')
+  write(proc, { hostSessionId: 'local_me', status: 'idle' })
+  await $.session.state({ status: 'idle' })
+  await settle(50)
+  // The app has yet to write down that the turn ended.
+  expect(await drawn()).toBe(undefined)
+  write(`${APPS}/local_me.json`, { title: 'Mine', lastTurnEdgeAt: NOW + 2000 })
+  await settle(300)
+  const growing = await drawn()
+  expect(growing).toMatchObject({ isInteractive: true, width: 34, height: 26 })
+  expect(growing.source).toContain('class="dot')
+  // The other sessions see the robot, not how far this bar is.
+  expect(store.board.notes[0].from).toBe(undefined)
+  await pass(8)
+  const there = await drawn()
+  expect(there.alt).toBe(growing.alt)
+  expect(there.source).not.toContain('class="dot')
+  // A next message, and it works again.
+  write(proc, { hostSessionId: 'local_me', status: 'busy' })
+  await $.session.state({ status: 'busy' })
+  await settle(50)
+  expect((await drawn('Going on')).source).toContain('reverse')
+  await pass(3)
+  expect((await drawn()).alt).toBe('Working')
+  write(proc, { hostSessionId: 'local_me', status: 'idle' })
+  await $.session.state({ status: 'idle' })
+  await pass(11)
+  store.off = ['motion', 'line']
+  await pass(11)
+  const still = await drawn()
+  expect(still.source).not.toContain('animation')
+  // One line per session leaves less room, for the box as well as for what is in it.
+  expect(still).toMatchObject({ width: 26, height: 20 })
+  expect(still.source).toContain('width="26" height="20"')
+})
+
+test('a session leaves the bar once its robot has, for good or for later, and at once without animations', async ($, on) => {
+  const at = NOW - 5
+  const files = Object.fromEntries(['a', 'b', 'c'].map(id => [`${APPS}/local_${id}.json`, JSON.stringify({ title: id, cwd: '/x', standingAsk: { at } })]))
+  const { store, pass, settle, write } = await setup($, on, { isOpen: true }, {}, files)
+  await pass(2)
+  const props = { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, bodyColumns: 120, scroll: { offset: 0, bodyRows: 10 }, view: {} }
+  let count = 0
+  const mount = () => $.ui.mount({ plugin: 'session-notifications', component: 'AbovePrompt', requestId: `above${count++}`, surface: 'desktop', props } as never)
+  // Clicks, and gives back what waits for the end of it.
+  const press = async (key: string) => {
+    const bar = await mount()
+    const done = bar.press({ key })
+    await settle()
+    return async () => {
+      await done
+      await bar.unmount()
+    }
+  }
+  const seen = async () => {
+    const bar = await mount()
+    const rows = (await bar.findAll({ type: 'Button' })).map((b: any) => b.props.key).filter((k: string) => /^(open|dismiss|later)-local/.test(k))
+    const out = (await bar.findAll({ type: 'Svg' })).map((s: any) => s.props.alt).filter((t: string) => /leaving|box/.test(t))
+    await bar.unmount()
+    return [...rows, ...out].join(' ')
+  }
+  const row = (id: string) => `open-local_${id} later-local_${id} dismiss-local_${id}`
+  expect(await seen()).toBe(['a', 'b', 'c'].map(row).join(' '))
+
+  let done = await press('dismiss-local_a')
+  await settle(500)
+  // No second click while it goes.
+  expect(await seen()).toBe(`open-local_a ${row('b')} ${row('c')} Robot leaving`)
+  expect(store.dismissed).toBe(undefined)
+  await settle(600)
+  await done()
+  expect(store.dismissed).toEqual({ local_a: at })
+  expect(await seen()).toBe(`${row('b')} ${row('c')}`)
+
+  // The clock asks for a time first.
+  await (await press('later-local_b'))()
+  expect(store.later ?? {}).toEqual({})
+  done = await press('remind-none')
+  await settle(500)
+  expect(await seen()).toBe(`open-local_b ${row('c')} Robot in a box`)
+  await settle(900)
+  await done()
+  expect(await seen()).toBe(row('c'))
+  expect(store.later.local_b).toMatchObject({ title: 'b', project: 'x' })
+  await pass(25)
+  expect(await seen()).toBe(row('c'))
+  expect(Object.keys(store.later)).toEqual(['local_b'])
+  // Something new: back in the bar, and no longer for later.
+  write(`${APPS}/local_b.json`, { title: 'b', cwd: '/x', lastTurnEdgeAt: NOW + 3_600_000 })
+  await pass(11)
+  expect(await seen()).toBe(`${row('c')} ${row('b')}`)
+  expect(store.later).toEqual({})
+
+  store.off = ['motion']
+  await pass(11)
+  done = await press('dismiss-local_c')
+  await done()
+  expect(store.dismissed.local_c).toBe(at)
+})
+
+test('what an earlier version archived is on the list for later, and not in the bar as well', async ($, on) => {
+  const old = { local_z: { title: 'z', project: 'x', text: '', at: NOW } }
+  const { store, pass, write } = await setup($, on, { archived: old })
+  // Out of the app's archive again, with what it finished before that.
+  write(`${APPS}/local_z.json`, { title: 'z', cwd: '/x', lastTurnEdgeAt: NOW - 1000 })
+  await pass(12)
+  expect(store.later).toEqual(old)
+  expect(store.archived).toBe(undefined)
+  expect(Object.keys(store.records.apps)).toContain('local_z')
+  expect(store.board.notes.map((n: any) => n.id)).not.toContain('local_z')
+  const bar = await $.ui.mount({ plugin: 'session-notifications', component: 'AbovePrompt', requestId: 'above', surface: 'desktop', props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, bodyColumns: 120, scroll: { offset: 0, bodyRows: 10 }, view: {} } } as never)
+  if (await bar.find({ type: 'Button', key: 'toggle' })) await bar.press({ key: 'toggle' })
+  await bar.press({ key: 'later-view' })
+  await bar.press({ key: 'forget-local_z' })
+  await bar.unmount()
+  await pass(12)
+  expect(store.later).toEqual({})
+  expect(store.board.notes.map((n: any) => n.id)).not.toContain('local_z')
+})
+
+test('of two sessions that scan at the same time, one plays the sound', async ($, on) => {
+  const { store, did, pass, write, versions, other } = await setup($, on)
+  await pass(2)
+  write(`${APPS}/local_x.json`, { title: 'Asks', standingAsk: { at: NOW + 5000 } })
+  // The other one found the same, and writes it first.
+  other.does = key => {
+    if (key !== 'records') return
+    other.does = undefined
+    store.records = { ...store.records, apps: { ...store.records.apps, local_x: { mtime: NOW + 1, title: 'Asks', project: '', edge: 0, ask: NOW + 5000, isBlocked: false, isArchived: false, question: '', summary: '', parent: '' } } }
+    versions.records!++
+  }
+  await pass(20)
+  expect(other.does).toBe(undefined)
+  expect(store.board.notes.map((n: any) => n.id)).toEqual(['local_x'])
+  expect(did).toEqual([])
+})
+
+const PROPS = { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, bodyColumns: 120, scroll: { offset: 0, bodyRows: 10 }, view: {} }
+let drawn = 0
+const mountOn = ($: any) => $.ui.mount({ plugin: 'session-notifications', component: 'AbovePrompt', requestId: `new${drawn++}`, surface: 'desktop', props: PROPS } as never)
+const texts = async ($: any) => {
+  const bar = await mountOn($)
+  const all = (await bar.findAll({ type: 'Text' })).map((t: any) => t.text).join(' / ')
+  await bar.unmount()
+  return all
+}
+const pressOn = async ($: any, key: string) => {
+  const bar = await mountOn($)
+  await bar.press({ key })
+  await bar.unmount()
+}
+
+test('a session is paused near the 5-hour limit, says until when, and goes on after it', async ($, on) => {
+  const reset = NOW + 120_000
+  const running = { '/h/.claude/sessions/1.json': JSON.stringify({ hostSessionId: 'local_me', status: 'busy', statusUpdatedAt: NOW - 1000 }), [`${APPS}/local_me.json`]: JSON.stringify({ title: 'Mine', cwd: '/garden' }) }
+  const usage = { reset, from: 0, percent: 80, isPaid: false, by: {} }
+  const { store, did, pass } = await setup($, on, { isOpen: true, usage, options: { pauseAt: 90 } }, { CLAUDE_CODE_HOST_SESSION_ID: 'local_me' }, running)
+  await start($, 't1')
+  await pass(12)
+  expect(did.filter(d => d.startsWith('abort'))).toEqual([])
+  store.usage = { ...usage, percent: 91 }
+  await pass(22)
+  expect(did).toContain('abort t1')
+  expect(store.paused).toEqual({ local_me: 'paused' })
+  await end($, 't1')
+  await pass(11)
+  expect(await texts($)).toMatch(/paused until \d+:\d\d/)
+  expect(did.some(d => d.startsWith('prompt'))).toBe(false)
+  // The window ends, and a minute later it goes on, once.
+  await pass(170)
+  expect(did.filter(d => d.startsWith('prompt'))).toEqual(['prompt Continue'])
+  expect(store.hold).toBe(null)
+})
+
+test('a session put away until a time comes back then, × can be undone, and it opens', async ($, on) => {
+  const files = { [`${APPS}/local_a.json`]: JSON.stringify({ title: 'Garden work', cwd: '/x', standingAsk: { at: NOW - 5 } }) }
+  const { store, did, pass, settle } = await setup($, on, { isOpen: true, off: ['motion'] }, {}, files)
+  await pass(2)
+  await pressOn($, 'later-local_a')
+  // What is no time says so and changes nothing.
+  let bar = await mountOn($)
+  await bar.input({ key: 'remind-at', text: 'soon' })
+  await bar.unmount()
+  expect(await texts($)).toContain('Not a time to come')
+  bar = await mountOn($)
+  await bar.input({ key: 'remind-at', text: '2 min' })
+  await bar.unmount()
+  expect(store.later.local_a).toMatchObject({ title: 'Garden work', kind: 'ask', due: expect.any(Number) })
+  await pass(60)
+  expect(store.board.notes).toEqual([])
+  expect(Object.keys(store.board.later)).toEqual(['local_a'])
+  const sounds = () => did.filter(d => d.includes('afplay')).length
+  const before = sounds()
+  await pass(80)
+  expect(store.board.notes).toMatchObject([{ id: 'local_a', kind: 'ask', isReminder: true }])
+  expect(store.board.later).toEqual({})
+  expect(sounds()).toBe(before + 1)
+  // Without Later there is nothing that comes back.
+  store.off = ['motion', 'later']
+  await pass(11)
+  expect(store.board.notes).toEqual([])
+  store.off = ['motion']
+  await pass(11)
+  expect(store.board.notes.length).toBe(1)
+  await pressOn($, 'open-local_a')
+  expect(did.at(-1)).toBe('/usr/bin/open claude://claude.ai/epitaxy/local_a')
+
+  await pressOn($, 'dismiss-local_a')
+  expect([store.later, store.board.notes]).toEqual([{}, []])
+  // The bar stays for the way back, though nothing else is in it.
+  await pressOn($, 'undo')
+  expect(store.board.notes).toMatchObject([{ id: 'local_a', isReminder: true }])
+  await pressOn($, 'dismiss-local_a')
+  await settle(9000)
+  bar = await mountOn($).catch(() => undefined)
+  expect(await bar?.find({ type: 'Button', key: 'undo' })).toBeFalsy()
+  await bar?.unmount()
+})
+
+test('the shortcut opens the next session that needs the person, and follows the settings', async ($, on) => {
+  const ask = (title: string, at: number) => JSON.stringify({ title, cwd: '/x', standingAsk: { at } })
+  const files = { [`${APPS}/local_me.json`]: ask('Mine', NOW - 5), [`${APPS}/local_a.json`]: ask('A', NOW - 6), [`${APPS}/local_b.json`]: JSON.stringify({ title: 'B', cwd: '/x', lastTurnEdgeAt: NOW + 3_600_000 }) }
+  const { store, did, ear, pass, settle, write } = await setup($, on, { isOpen: true }, { CLAUDE_CODE_HOST_SESSION_ID: 'local_me' }, files, true)
+  await pass(3)
+  expect(did.filter(d => d.startsWith('key'))).toEqual(['key 45 6144'])
+  const opened = () => did.filter(d => d.includes('/usr/bin/open'))
+  ear.key!()
+  await settle()
+  expect(opened()).toEqual(['/usr/bin/open claude://claude.ai/epitaxy/local_a'])
+  // Another session on screen heard it too, and was first.
+  const { jumped } = store
+  store.jumped = NOW + 3600_000
+  ear.key!()
+  await settle()
+  expect(opened().length).toBe(1)
+  // With nobody asking, it stays where it is: B is only finished.
+  store.jumped = jumped
+  write(`${APPS}/local_a.json`, { title: 'A', cwd: '/x', lastTurnEdgeAt: NOW + 3_600_000 })
+  await pass(22)
+  expect(store.board.notes.map((n: any) => `${n.title} ${n.kind}`).sort()).toEqual(['A done', 'B done', 'Mine ask'])
+  ear.key!()
+  await settle()
+  expect(opened().length).toBe(1)
+
+  await pressOn($, 'settings')
+  let bar = await mountOn($)
+  await bar.input({ key: 'shortcut', text: 'n' })
+  await bar.unmount()
+  expect(await texts($)).toContain('Not a shortcut')
+  expect(store.options).toBe(undefined)
+  bar = await mountOn($)
+  await bar.input({ key: 'shortcut', text: 'Cmd+Shift+J' })
+  await bar.unmount()
+  await pass(11)
+  expect(did.filter(d => d.startsWith('key'))).toEqual(['key 45 6144', 'key 38 768'])
+  bar = await mountOn($)
+  await bar.input({ key: 'shortcut', text: '' })
+  await bar.unmount()
+  await pass(11)
+  expect(ear.key).toBe(undefined)
+})
+
+test('sessions are listed per project, and the settings are kept', async ($, on) => {
+  const ask = (title: string, cwd: string, at: number) => JSON.stringify({ title, cwd, standingAsk: { at } })
+  const files = { [`${APPS}/local_a.json`]: ask('A', '/garden', NOW - 5), [`${APPS}/local_b.json`]: ask('B', '/kitchen', NOW - 6), [`${APPS}/local_c.json`]: ask('C', '/garden', NOW - 7) }
+  const { store, pass } = await setup($, on, { isOpen: true }, {}, files)
+  await pass(2)
+  await pressOn($, 'settings')
+  await pressOn($, 'show-byProject')
+  const bar = await mountOn($)
+  await bar.select({ key: 'pauseAt', value: '90' })
+  await bar.select({ key: 'remindAfter', value: '0' })
+  await bar.unmount()
+  await pressOn($, 'settings-done')
+  expect(store.options).toEqual({ pauseAt: 90, remindAfter: 0, shortcut: 'ctrl+option+n', byProject: true })
+  expect(await texts($)).toMatch(/garden \/ A \/ .*C \/ .*kitchen \/ B/)
+  expect((await texts($)).match(/garden/g)?.length).toBe(1)
+})

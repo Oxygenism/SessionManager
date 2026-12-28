@@ -1,0 +1,11 @@
+{
+  "name": "oxygenism",
+  "owner": { "name": "Oxygenism" },
+  "plugins": [
+    {
+      "name": "session-notifications",
+      "source": "./",
+      "description": "Bar above the prompt with every Claude desktop session that is working, finished or needs input"
+    }
+  ]
+}

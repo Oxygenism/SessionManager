@@ -1,0 +1,127 @@
+// Draws the pictures of the README from the mod's own drawings, so that they always match. The sessions in them are made up.
+// Run after a change to a robot, mark or icon: node docs/draw.mjs (Node 24 or later, which reads TypeScript).
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+
+import * as icons from '../hooks/icons.ts'
+import { BACKGROUND, MARKS } from '../hooks/marks.ts'
+import { ROBOTS, leaving, robot } from '../hooks/robots.ts'
+
+const OUT = new URL('./images/', import.meta.url)
+rmSync(OUT, { recursive: true, force: true })
+mkdirSync(OUT)
+const save = (name, svg) => writeFileSync(new URL(`${name}.svg`, OUT), svg.replace(/\n\s*/g, '\n'))
+const FONT = "-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif"
+
+// In the bar most robots come to rest after a minute. A reader may scroll down later than that.
+const endless = svg => svg.replace(/(animation:\w+ [\d.]+s [\d.-]+s) \d+/g, '$1 infinite')
+const alive = (name, from = 0) => endless(robot(name, from, false))
+
+// Puts a drawing inside another one. Styles apply to a whole file, so its names get a prefix of their own.
+let count = 0
+function inset(svg, x, y, width, height) {
+  const id = `i${count++}`
+  const names = [...svg.matchAll(/@keyframes (\w+)/g)].map(m => m[1])
+  const own = svg
+    .replace(/<style>([\s\S]*?)<\/style>/, (_, css) => {
+      const named = names.reduce((text, n) => text.replaceAll(`@keyframes ${n}{`, `@keyframes ${id}${n}{`).replaceAll(`animation:${n} `, `animation:${id}${n} `), css)
+      return `<style>${named.replace(/\.([a-zA-Z][\w-]*)(?=[^{}]*\{)/g, `.${id}$1`)}</style>`
+    })
+    .replace(/class="([^"]+)"/g, (_, all) => `class="${all.split(' ').map(c => id + c).join(' ')}"`)
+    .replaceAll('id="m"', `id="${id}m"`)
+    .replaceAll('url(#m)', `url(#${id}m)`)
+  return own.replace(/^<svg ([^>]*?)width="\d+" height="\d+"/, `<svg $1x="${x}" y="${y}" width="${width}" height="${height}"`)
+}
+
+for (const name of ROBOTS) save(`robot-${name}`, alive(name))
+for (const [body, svg] of Object.entries(MARKS)) save(`dots-${body}`, svg)
+save('dots-background', BACKGROUND)
+for (const how of ['close', 'later']) save(`exit-${how}`, leaving(how).replace(/(animation:\w+ )[\d.]+s both/g, '$13s infinite both'))
+for (const [name, svg] of Object.entries({ later: icons.CLOCK, reminder: icons.CLOCK_DOT, remove: icons.CROSS, pause: icons.PAUSE, stop: icons.STOP, resume: icons.PLAY, settings: icons.COG, chrome: icons.CHROME_LOGO, fold: icons.DOWN })) save(`icon-${name}`, svg)
+
+const text = (x, y, words, { fill, size = 14, weight = 400, anchor = 'start' }) =>
+  `<text x="${x}" y="${y}" fill="${fill}" font-size="${size}" font-weight="${weight}" text-anchor="${anchor}">${words.replaceAll('&', '&amp;').replaceAll('<', '&lt;')}</text>`
+
+// The title, in blocks like the robots.
+const LETTERS = {
+  a: ['', '', '.###.', '....#', '.####', '#...#', '.####'],
+  c: ['', '', '.###.', '#...#', '#....', '#...#', '.###.'],
+  e: ['', '', '.###.', '#...#', '#####', '#....', '.###.'],
+  f: ['..##.', '.#..#', '.#...', '###..', '.#...', '.#...', '.#...'],
+  i: ['..#..', '', '.##..', '..#..', '..#..', '..#..', '.###.'],
+  n: ['', '', '####.', '#...#', '#...#', '#...#', '#...#'],
+  o: ['', '', '.###.', '#...#', '#...#', '#...#', '.###.'],
+  s: ['', '', '.####', '#....', '.###.', '....#', '####.'],
+  t: ['.#...', '.#...', '###..', '.#...', '.#...', '.#..#', '..##.'],
+  '-': ['', '', '', '.###.', '', '', ''],
+}
+const pixels = (word, x, y, size, fill) =>
+  `<g fill="${fill}" shape-rendering="crispEdges">${[...word].flatMap((c, i) => LETTERS[c].flatMap((line, row) => [...line].flatMap((dot, col) => (dot === '#' ? `<rect x="${x + (i * 6 + col) * size}" y="${y + row * size}" width="${size}" height="${size}"/>` : [])))).join('')}</g>`
+
+{
+  const cast = ['wave', 'juggle', 'search', 'party', 'coffee', 'zen', 'tap']
+  const width = 1200, size = 8, title = 'session-notifications'
+  const step = 156, left = (width - step * cast.length + 26) / 2
+  save(
+    'hero',
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="400" viewBox="0 0 ${width} 400" font-family="${FONT}" role="img" aria-label="session-notifications: seven small robots that grow out of loading dots">
+    <rect width="${width}" height="400" rx="18" fill="#164b46"/><path d="M0 318H${width}V382A18 18 0 0 1 ${width - 18} 400H18A18 18 0 0 1 0 382Z" fill="#0f3834"/>
+    ${pixels(title, (width - (title.length * 6 - 1) * size) / 2, 52, size, '#ffb08f')}
+    ${text(width / 2, 158, 'Every Claude session at a glance, right above your prompt', { fill: '#eef7f4', size: 25, anchor: 'middle' })}
+    ${cast.map((name, i) => inset(alive(name, i % 2 ? 4 : 3), left + i * step, 228, 130, 100)).join('')}
+    </svg>`,
+  )
+}
+
+const THEMES = { light: { back: '#ffffff', edge: '#dedcd4', ink: '#1f1e1c', dim: '#73716a' }, dark: { back: '#262624', edge: '#42413d', ink: '#f3f1ea', dim: '#a3a199' } }
+const { CLOCK, CLOCK_DOT, COG, CROSS, DOWN, PAUSE, PLAY, CHROME_LOGO, LINK } = icons
+const ROWS = [
+  { mark: alive('wave'), title: 'Teach the toaster to sing', state: 'needs permission', line: 'toaster-choir | permission prompt | ~4% of 5 h limit', tools: [CLOCK, CROSS] },
+  { mark: alive('juggle'), title: 'Pick a name for the dragon', state: 'needs input', line: 'dragon-cave | Is it allowed to breathe fire indoors? | ~2% of 5 h limit', tools: [DOWN, CLOCK, CROSS] },
+  { isKid: true, mark: alive('coffee'), title: 'Buy a bigger fire extinguisher', state: 'finished', line: 'dragon-cave | Ordered two, to be sure | ~3% of 5 h limit', tools: [CLOCK, CROSS] },
+  { isKid: true, mark: MARKS.write, title: "[Current] Fireproof the dragon's bed", state: 'Writing bed-plan.md · 3 of 4', line: 'dragon-cave | 6 min | Choosing a blanket that does not burn | ~5% of 5 h limit', tools: [PAUSE] },
+  { mark: alive('party'), title: 'Count all the jellybeans', state: 'finished', line: 'snack-lab | Counted 4,213 of them. One is missing, and it was tasty | ~6% of 5 h limit', tools: [CLOCK, CROSS] },
+  { mark: MARKS.search, title: 'Find the pirate treasure', state: 'Searching the web · 2 of 5', line: 'pirate-ship | 3 min | Following the dotted line | ~9% of 5 h limit', tools: ['chrome', PAUSE] },
+  { mark: alive('tap'), title: 'Boil the perfect egg', state: 'Running a command · no change for 12 min', line: 'egg-timer | 14 min | Waiting for the water | ~1% of 5 h limit', tools: [PAUSE] },
+  { mark: alive('zen'), title: 'Knit a scarf for a giraffe', state: 'paused', line: 'long-scarf | Row 212 of 900 is done | ~8% of 5 h limit', tools: [PLAY] },
+]
+// From the right end to the left, the way the bar lines its buttons up.
+function tools(list, right, middle) {
+  let x = right
+  return [...list].reverse().map(tool => {
+    if (tool === 'chrome') {
+      x -= 52
+      return inset(CHROME_LOGO, x + 8, middle - 8, 16, 16) + inset(LINK, x + 28, middle - 7, 14, 14)
+    }
+    x -= 34
+    return inset(tool, x + 8, middle - 9, 18, 18)
+  }).join('')
+}
+for (const [theme, { back, edge, ink, dim }] of Object.entries(THEMES)) {
+  const frame = (width, height, label, body) =>
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" font-family="${FONT}" role="img" aria-label="${label}">
+    <rect x=".5" y=".5" width="${width - 1}" height="${height - 1}" rx="12" fill="${back}" stroke="${edge}"/>${body}</svg>`
+  const width = 880, row = 46, top = 50
+  save(
+    `bar-${theme}`,
+    frame(width, top + ROWS.length * row + 10, 'The expanded bar with eight made-up sessions', [
+      text(18, 30, `${ROWS.length} sessions · 42% of 5 h limit used`, { fill: dim, size: 13.5 }),
+      text(width - 214, 30, 'Compact', { fill: dim, size: 13.5, anchor: 'end' }),
+      text(width - 128, 30, 'Minimize', { fill: dim, size: 13.5, anchor: 'end' }),
+      tools([PAUSE, CLOCK_DOT, COG], width - 12, 25),
+      ...ROWS.map((r, i) => {
+        const y = top + i * row
+        // One that was started from another session stands under it, one mark further in.
+        const x = r.isKid ? 40 : 0
+        return inset(r.mark, 14 + x, y + 8, 34, 26) + text(58 + x, y + 18, r.title, { fill: ink }) + text(width / 2 + 10, y + 18, r.state, { fill: dim }) + text(58 + x, y + 35, r.line, { fill: dim, size: 12 }) + tools(r.tools, width - 12, y + 21)
+      }),
+    ].join('\n')),
+  )
+  save(
+    `bar-small-${theme}`,
+    frame(width, 48, 'The collapsed bar with three made-up sessions', [
+      ...ROWS.filter(r => !r.isKid).slice(0, 3).map((r, i) => inset(r.mark, 14 + i * 226, 11, 34, 26) + text(54 + i * 226, 29, r.title, { fill: ink })),
+      text(width - 88, 29, `+${ROWS.length - 3} more`, { fill: dim, size: 13.5, anchor: 'end' }),
+      tools([CLOCK_DOT, COG], width - 12, 24),
+    ].join('\n')),
+  )
+}
