@@ -6,7 +6,7 @@ import { jump } from './actions'
 import { CHROME, PLAN_TOOL, activityFrom, planAfter, progressOf, tabFrom } from './notes'
 import type { Activity, Plan } from './notes'
 import { keyOf, waitForKey } from './options'
-import { LISTEN, PERIOD, TICK, begin, draw, follow, halt, hasNoJob, keepArchived, look, optionsOf, pauseOf, publish, release, report, spend } from './store'
+import { LISTEN, PERIOD, TICK, begin, draw, follow, halt, hasNoJob, keepArchived, look, markStopped, optionsOf, pauseOf, publish, release, report, spend } from './store'
 import type { Sound } from './store'
 
 // How long after its last action in Chrome a session still counts as using it.
@@ -117,6 +117,7 @@ export const register: Register = (on, options) => {
     // Here and not on the timer: a turn that fails at once is over before that looks.
     isResuming = false
     if (host) pause = await pauseOf($, host).catch(() => pause)
+    if (host) await markStopped($, host, false).catch(() => {})
     if (pause === 'paused') {
       // A job that ended wakes its session. What it said stays in the conversation for later.
       cut = turnId
@@ -155,12 +156,15 @@ export const register: Register = (on, options) => {
     return result
   })
 
-  on('turn.complete', ($, e, next) => {
+  on('turn.complete', async ($, e, next) => {
     if (e.agentId === undefined) {
+      // Not when it was this mod that cut it off, to pause.
+      const isStopped = e.isAborted && pause === undefined && turnId !== cut
       plan = []
       running = []
       turnId = undefined
       isChrome = false
+      if (isStopped && host) await markStopped($, host, true).catch(() => {})
       wake()
     }
     return next(e)

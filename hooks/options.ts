@@ -1,5 +1,7 @@
 import type { Options } from '../types'
 
+const title = (name: string) => name.charAt(0).toUpperCase() + name.slice(1)
+
 export const OPTIONS: Options = { pauseAt: 0, remindAfter: 10, shortcut: 'ctrl+option+n', byProject: false }
 
 const MODIFIERS: Record<string, number> = { cmd: 256, command: 256, shift: 512, option: 2048, alt: 2048, opt: 2048, ctrl: 4096, control: 4096 }
@@ -41,9 +43,41 @@ const WAIT_FOR_KEY = `function run(argv) {
 }`
 export const waitForKey = ({ code, modifiers }: { code: number; modifiers: number }) => ['/usr/bin/osascript', '-l', 'JavaScript', '-e', WAIT_FOR_KEY, String(code), String(modifiers)]
 
+// The names of a shortcut's parts, in the order a Mac shows them.
+const ORDER = [['ctrl', 4096], ['option', 2048], ['shift', 512], ['cmd', 256]] as const
+const ESCAPE = 53
+// Every shortcut there is, as its modifiers plus its key. Not Cmd with only a key: it would take Copy or Quit from every app.
+const ALL = Array.from({ length: 16 }, (_, i) => ORDER.reduce((sum, [, m], bit) => sum + (i & (1 << bit) ? m : 0), 0)).flatMap(m =>
+  Object.entries(KEYS).flatMap(([name, code]) => (/^f\d/.test(name) || (m > 512 && keyOf('ctrl+' + name)) ? [m + code] : [])),
+)
+export function shortcutOf(pressed: number): string {
+  const name = Object.keys(KEYS).find(k => KEYS[k] === pressed % 256)
+  return name && ALL.includes(pressed) ? [...ORDER.filter(([, m]) => pressed & m).map(([n]) => n), name].join('+') : ''
+}
+export const shownAs = (shortcut: string) => shortcut.split('+').map(title).join('+')
+
+// Prints the shortcut that is pressed next, as a number, and ends. Holds all of them meanwhile, so that no app acts on it.
+// Anything else that is typed goes where it always goes, and Escape ends it too.
+const READ_KEY = `function run(argv) {
+  ObjC.import('AppKit')
+  ObjC.bindFunction('GetEventDispatcherTarget', ['void *', []])
+  ObjC.bindFunction('RegisterEventHotKey', ['int', ['unsigned int', 'unsigned int', 'unsigned long long', 'void *', 'unsigned int', 'void *']])
+  ObjC.bindFunction('ReceiveNextEvent', ['int', ['unsigned long', 'void *', 'double', 'bool', 'void *']])
+  ObjC.bindFunction('GetEventParameter', ['int', ['unsigned long long', 'unsigned int', 'unsigned int', 'void *', 'unsigned long', 'void *', 'void *']])
+  $.NSApplication.sharedApplication.setActivationPolicy($.NSApplicationActivationPolicyProhibited)
+  const [key, event, id] = [0, 0, 0].map(() => $.NSMutableData.dataWithLength(8))
+  for (const n of argv[0].split(' ').map(Number)) $.RegisterEventHotKey(n % 256, n - (n % 256), n * 2 ** 32 + 1, $.GetEventDispatcherTarget(), 0, key.mutableBytes)
+  const kind = $.NSData.alloc.initWithBase64EncodedStringOptions('YnllawUAAAA=', 0)
+  const number = data => parseInt(data.description.js.match(/0x(\\w{16})/)[1].match(/../g).reverse().join(''), 16)
+  if ($.ReceiveNextEvent(1, kind.bytes, 10, true, event.mutableBytes) !== 0) return ''
+  // '----' and 'hkid': which of them it was.
+  $.GetEventParameter(number(event), 0x2d2d2d2d, 0x686b6964, $(), 8, $(), id.mutableBytes)
+  return String(Math.floor(number(id) / 2 ** 32))
+}`
+export const readKey = ['/usr/bin/osascript', '-l', 'JavaScript', '-e', READ_KEY, [...ALL, ESCAPE].join(' ')]
+
 const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat']
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec']
-const title = (name: string) => name[0]!.toUpperCase() + name.slice(1)
 const MINUTE = 60_000
 const UNITS: Record<string, number> = { m: MINUTE, h: 60 * MINUTE, d: 24 * 60 * MINUTE, w: 7 * 24 * 60 * MINUTE }
 const MORNING = 9

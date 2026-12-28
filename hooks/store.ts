@@ -63,10 +63,10 @@ async function readChanged<T extends { mtime: number }>(
   return found
 }
 
-type Entry = number | Pause | Later[string]
+type Entry = number | string | Later[string]
 
 // Adds entries to a shared list; one that is undefined is taken out.
-export async function put($: EngineInterface, key: 'dismissed' | 'paused' | 'later', entries: Record<string, Entry | undefined>): Promise<void> {
+export async function put($: EngineInterface, key: 'dismissed' | 'paused' | 'later' | 'nested' | 'stopped', entries: Record<string, Entry | undefined>): Promise<void> {
   for (let i = 0; i < 5; i++) {
     const { value, version } = await $.store.get(key, { isVersioned: true })
     const all = Object.entries({ ...(value as Record<string, Entry> | undefined), ...entries }).filter(([, v]) => v !== undefined)
@@ -130,8 +130,10 @@ async function tidy($: EngineInterface, found: Scan): Promise<void> {
     const isOld = ['scan', 'cleared', 'background', 'seen'].includes(key) || key.startsWith('step:')
     if (isOld || (key.startsWith('turn:') && !hosts.has(key.slice(5)))) await $.store.delete(key)
   }
-  const cleared = Object.keys(((await $.store.get('dismissed')) as Cleared | undefined) ?? {}).filter(id => !found.apps[id])
-  if (cleared.length > 0) await put($, 'dismissed', Object.fromEntries(cleared.map(id => [id, undefined])))
+  for (const key of ['dismissed', 'nested', 'stopped'] as const) {
+    const gone = Object.keys(((await $.store.get(key)) as Record<string, Entry> | undefined) ?? {}).filter(id => !found.apps[id])
+    if (gone.length > 0) await put($, key, Object.fromEntries(gone.map(id => [id, undefined])))
+  }
   // Paused for weeks, a session is not among the ones found, but still paused.
   const dir = await appDir($)
   for (const id of Object.keys(((await $.store.get('paused')) as Pauses | undefined) ?? {}))
@@ -167,7 +169,7 @@ async function scan($: EngineInterface, before: number, now: number, tries = 3):
   const cleared = await clearedOf($)
   const hidden = ((await $.store.get('off')) as Feature[] | undefined) ?? []
   const pauses = ((await $.store.get('paused')) as Pauses | undefined) ?? {}
-  return soundFor(old, next, cleared, hidden, pauses) ?? reminderFor(before, next, later, cleared, hidden, pauses, (await optionsOf($)).remindAfter * MINUTE)
+  return soundFor(old, next, cleared, hidden, { ...pauses, ...(await stoppedOf($)) }) ?? reminderFor(before, next, later, cleared, hidden, pauses, (await optionsOf($)).remindAfter * MINUTE)
 }
 
 export async function optionsOf($: EngineInterface): Promise<Options> {
@@ -194,6 +196,26 @@ export async function letGo($: EngineInterface, ids: string[]): Promise<void> {
 }
 
 // Until when the news of a session was dealt with: removed, or put away for later.
+async function stoppedOf($: EngineInterface): Promise<Record<string, number>> {
+  return ((await $.store.get('stopped')) as Record<string, number> | undefined) ?? {}
+}
+
+// Keeps whether the last turn of a session was cut off by the person: the app's record only says that it is over.
+export async function markStopped($: EngineInterface, id: string, isStopped: boolean): Promise<void> {
+  if (isStopped || (await stoppedOf($))[id]) await put($, 'stopped', { [id]: isStopped ? await $.clock.now() : undefined })
+}
+
+// Shows a new title at once. The next scan would find it too, but that takes up to a period.
+export async function retitle($: EngineInterface, id: string, title: string): Promise<void> {
+  for (let i = 0; i < 3; i++) {
+    const { value, version } = await $.store.get('records', { isVersioned: true })
+    const found = value as Scan | undefined
+    const app = found?.apps[id]
+    if (!found || !app || (await $.store.set('records', { ...found, apps: { ...found.apps, [id]: { ...app, title } } }, { ifVersion: version })).isSet) break
+  }
+  await draw($)
+}
+
 async function clearedOf($: EngineInterface): Promise<Cleared> {
   const cleared = { ...((await $.store.get('dismissed')) as Cleared | undefined) }
   for (const [id, { at }] of Object.entries(((await $.store.get('later')) as Later | undefined) ?? {})) cleared[id] = Math.max(cleared[id] ?? 0, at)
@@ -219,6 +241,9 @@ export async function draw($: EngineInterface, tries = 3): Promise<void> {
   const options = await optionsOf($)
   const held = (await $.store.get('hold')) as Hold | undefined
   const off = ((await $.store.get('off')) as Feature[] | undefined) ?? []
+  // Where the person put one goes before which session started it. '' is on its own.
+  const nested = ((await $.store.get('nested')) as Record<string, string> | undefined) ?? {}
+  const stopped = await stoppedOf($)
   const listed = withDue(notesFrom({ ...found, at: now }, cleared, turns, '', pauses, options.remindAfter * MINUTE), off.includes('later') ? {} : Object.fromEntries(later), now)
   const board: Board = {
     at: (value as Board | undefined)?.at ?? 0,
@@ -228,8 +253,9 @@ export async function draw($: EngineInterface, tries = 3): Promise<void> {
     later: Object.fromEntries(later.filter(([, a]) => a.due === undefined || a.due > now)),
     limit: limitOf(usage, now),
     options,
-    notes: withRobots(listed, (value as Board | undefined)?.notes ?? []).map(n => ({
+    notes: withRobots(listed.map(n => (n.kind === 'done' && stopped[n.id] ? { ...n, isStopped: true } : n)), (value as Board | undefined)?.notes ?? []).map(n => ({
       ...n,
+      parent: nested[n.id] ?? n.parent,
       usage: shareOf(usage, n.id, now),
       until: n.pause === 'paused' && held?.ids.includes(n.id) ? freeAt(held, usage) : undefined,
     })),

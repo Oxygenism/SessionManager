@@ -274,8 +274,7 @@ function draw(s: State, from: 0 | 3 | 4, isStill: boolean, isBack = false): stri
   const skin = (x: number, y: number, w: number, h: number) => box(x, y, w, h, s.skin, s.skin ? 'class="skin"' : '')
   const open = box(5, 11, 1, 2, DARK) + box(12, 11, 1, 2, DARK)
   const legs = `<g class="legs">${[4, 6, 11, 13].map((x, k) => `<g class="k${k}">${skin(x, 17, 1, 2)}</g>`).join('')}</g>`
-  // Whoever needs the person goes on. The others come to rest after a minute: a list full of them would draw all day.
-  const loop = isBack ? HOP : s.css(from ? introOf(s) : 0).replaceAll('infinite', s.kind !== 'permission' && s.kind !== 'ask' ? String(Math.ceil(60 / s.loop)) : 'infinite')
+  const loop = isBack ? HOP : s.css(from ? introOf(s) : 0)
   const css = `
     .all,.squash,.body,.legs,.arm,.wake,.marks,.dot,.z{transform-box:fill-box}.squash,.body{transform-origin:50% 100%}${s.droop ? '.squash{transform:scale(1.03,.9)}' : ''}.legs{transform-origin:50% 0}.arm.l{transform-origin:100% 50%}.arm.r{transform-origin:0 50%}.wake,.marks,.dot{transform-origin:50% 50%}
     .dot,.up{opacity:0}

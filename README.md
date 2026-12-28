@@ -5,7 +5,7 @@
 <p align="center">
   <b>A mod for the Claude desktop app on macOS.</b><br>
   One bar above the prompt with every session that is working, finished, paused or waiting for you.<br>
-  <a href="#install">Install</a> · <a href="#who-is-who">Who is who</a> · <a href="#what-the-buttons-do">Buttons</a> · <a href="#settings">Settings</a> · <a href="#what-it-reads-and-runs">Privacy</a>
+  <a href="#install">Install</a> · <a href="#who-is-who">Who is who</a> · <a href="#what-the-buttons-do">Buttons</a> · <a href="#right-click-menu">Menu</a> · <a href="#settings">Settings</a> · <a href="#what-it-reads-and-runs">Privacy</a>
 </p>
 
 <picture>
@@ -83,6 +83,8 @@ A working session shows moving dots. When it stops, the dots run together and gr
 | :---: | :---: | :---: | :---: |
 | naps | dances | throws a party | has a coffee |
 
+A session you stop yourself shows as "stopped". It gets the sleeping robot and makes no sound.
+
 ### Paused or stuck
 
 | <img src="docs/images/robot-frozen.svg" width="130" alt="Robot standing still, pause sign"> | <img src="docs/images/robot-zen.svg" width="130" alt="Robot meditating in the air, pause sign"> | <img src="docs/images/robot-off.svg" width="130" alt="Robot switched off, pause sign"> | <img src="docs/images/robot-tap.svg" width="130" alt="Robot waiting next to an hourglass"> |
@@ -107,7 +109,7 @@ The dots move the way they do in the app, so you can see what a session is busy 
 
 ## What the buttons do
 
-Click a row to open that session. The rest sits at the end of the row, or on the top line for all sessions.
+Click a row to open that session, or right-click it for [more](#right-click-menu). The rest sits at the end of the row, or on the top line for all sessions.
 
 | | Button | What happens |
 | :---: | --- | --- |
@@ -121,11 +123,32 @@ Click a row to open that session. The rest sits at the end of the row, or on the
 | <img src="docs/images/icon-fold.svg" width="22" alt=""> | **Fold** | Hides the sessions that were started from this one. They are indented under it |
 | <img src="docs/images/icon-settings.svg" width="22" alt=""> | **Settings** | See [below](#settings) |
 
+### Right-click menu
+
+Right-click a session in the expanded bar, or hold Ctrl and click:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/menu-dark.svg">
+  <img src="docs/images/menu-light.svg" width="100%" alt="The menu under a session: Open in, Rename, Copy session ID, Nest under, Fork, Archive and Delete. Nest under is open and lists the other sessions">
+</picture>
+
+| Item | What happens |
+| --- | --- |
+| **Open in** | Opens the session in split view, or its folder in Finder, Terminal, iTerm2, VS Code, Cursor or PhpStorm, as far as you have them |
+| **Rename** | Changes the title, in the app too |
+| **Copy session ID** | Copies the ID of the conversation |
+| **Nest under** | Puts the session under another one, or on its own again. Only in the bar: the sidebar keeps its own order. Not there when "Group linked sessions" is off |
+| **Fork** | Copies the conversation and opens the copy as a new session, named "… (fork)". Both work in the same folder |
+| **Archive** | The same as in the sidebar, so it can clean up the session's worktree |
+| **Delete** | Puts a request in your message box. Nothing is deleted until you send it and confirm in the app. Not there for the session you are in |
+
+The menu closes when you move the mouse away from it. The app does the work, so it may ask you first or refuse. The row then says why.
+
 ### Jump to whoever needs you
 
 **Ctrl+Option+N** opens the next session that needs you, from any app: permission first, then questions, then reminders that are due. When nobody needs you, nothing happens.
 
-It works while a session with the bar is on screen in the Claude app. While it is on, other apps don't get that key. Change it in the settings, for example to `cmd+shift+j` or `f6`. An empty field turns it off. Letters go by their place on a US keyboard.
+It works while a session with the bar is on screen in the Claude app. While it is on, other apps don't get that key. To change it, click it in the settings and press the new keys: Ctrl or Option with a key, Cmd and Shift with a key, or a function key. Escape, or ten seconds without a key, keeps the old one. **Turn off** removes it. Letters are named by their place on a US keyboard.
 
 ### Don't run into the 5-hour limit
 
@@ -156,7 +179,8 @@ The cog opens them. They apply to all sessions.
 | Group linked sessions | Puts sessions under the one that started them | on |
 | Group by project | Lists the sessions per project | off |
 | Chrome button, Pause and resume, Later | Shows those buttons | on |
-| Animations | Without them, dots and robots stand still. "Reduce motion" in macOS does the same | on |
+| Right-click menu | Without it, a right-click does nothing | on |
+| Animations | Without them, dots and robots stand still. "Reduce motion" in macOS does the same. Six moving robots take about 5% of one processor core | on |
 | Sound | Plays when a session finishes, needs input or comes back | on |
 | Pause all near the 5-hour limit | Pauses at 80, 85, 90 or 95% | off |
 | Stuck and waiting reminders | The hourglass, and a second sound for a question that waits | 10 min |
@@ -171,6 +195,8 @@ Everything stays on your Mac. The mod makes no network connections of its own an
 - the app's own session records in `~/Library/Application Support/Claude/claude-code-sessions`: title, folder, times, and the summary the app makes after each turn
 - `~/.claude/sessions/<pid>.json`, for whether a session is busy. It never reads the `.key` files next to those
 
+**Fork** is the only thing that touches a conversation: it copies the file in `~/.claude/projects` and leaves the original as it is.
+
 <details>
 <summary><b>It runs these macOS programs</b></summary>
 
@@ -179,10 +205,12 @@ Everything stays on your Mac. The mod makes no network connections of its own an
 | `pgrep`, `ps` | Finding commands of Claude that still run in background |
 | `notifyutil` | Telling the other sessions that something changed. This signal stays inside macOS and holds no data |
 | `pkill` | Once an hour, ending listeners of this mod that a crashed session left behind |
-| `open` | Going to a session or to Chrome |
+| `open` | Going to a session or to Chrome, and opening a session's folder in another app |
+| `find`, `uuidgen`, `sh`, `sed` | **Fork**: finding the conversation, and copying it under a new ID |
 | `afplay` | The sounds |
 | `osascript` | Showing a Chrome tab. It reads the numbers of the open tabs, not their titles or addresses. macOS asks you once whether Claude may control Chrome |
 | `osascript` | Waiting for the shortcut, one for each session on screen. macOS only tells it about that one key, so it sees nothing else you type. It takes about 45 MB of memory |
+| `osascript` | Choosing a new shortcut. For ten seconds at most, macOS tells it about every possible shortcut, but not about what you type |
 
 </details>
 
@@ -210,6 +238,7 @@ claude plugin test .
 | `hooks/store.ts` | What the sessions share. One scans and leaves the result on a board, the others only read that |
 | `hooks/state.ts` | The values the bar of one session is drawn from |
 | `hooks/bar.tsx`, `hooks/actions.ts` | The drawing, and what its buttons do |
+| `hooks/menu.ts`, `hooks/card.tsx`, `hooks/press.tsx` | The right-click menu: what it does, how it looks, and hearing the click |
 | `hooks/notes.ts`, `hooks/options.ts` | The logic without side effects, and the settings, times and shortcut |
 | `hooks/icons.ts`, `hooks/marks.ts`, `hooks/robots.ts` | Icons, dots and robots |
 | `docs/draw.mjs` | Draws the pictures on this page from those three files: `node docs/draw.mjs`, with Node 24 or later |

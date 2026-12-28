@@ -4,19 +4,29 @@ const NOW = 1_800_000_000_000
 const APPS = '/h/Library/Application Support/Claude/claude-code-sessions/a/o'
 
 // One session of the app with everything it reaches: `store` is shared by all sessions, `did` is what it had done.
-const setup = async ($: any, on: any, store: Record<string, any> = {}, env: Record<string, string> = {}, files: Record<string, string> = {}, isShown = false) => {
+const setup = async ($: any, on: any, store: Record<string, any> = {}, env: Record<string, string> = {}, files: Record<string, string> = {}, isShown = false, says: Record<string, string> = {}) => {
   const clock = mock.clock(on, { now: NOW })
   files = { [`${APPS}/me.json`]: '{}', ...files }
   const did: string[] = []
   const versions: Record<string, number> = {}
   const times: Record<string, number> = {}
   // Its listener, while there is one, and how often it told the others.
-  const ear: { hears?: () => void; key?: () => void; told: number } = { told: 0 }
+  const ear: { hears?: () => void; key?: () => void; read?: (text: string) => void; told: number } = { told: 0 }
   on('session.surfaces', () => ({ value: isShown ? ['desktop'] : [] }) as never)
   on('session.state', (_: any, e: any) => ({ status: e.status }))
   on('session.attach', (_: any, e: any) => ({ clientId: e.clientId }))
   on('session.detach', (_: any, e: any) => ({ clientId: e.clientId }))
   on('process.spawn', async function* (_: any, e: any, next: any) {
+    // The one that reads the next keys: it says what they are and ends.
+    if (e.argv[0].endsWith('osascript') && e.argv.length === 6) {
+      const text = await new Promise<string>(done => {
+        ear.read = done
+        next.signal.addEventListener('abort', () => done(''), { once: true })
+      })
+      ear.read = undefined
+      if (text) yield { stream: 'stdout', text }
+      return { value: { code: 0, signal: null } }
+    }
     const isKey = e.argv[0].endsWith('osascript')
     if (isKey) did.push(`key ${e.argv.slice(-2).join(' ')}`)
     let wake = () => {}
@@ -79,7 +89,7 @@ const setup = async ($: any, on: any, store: Record<string, any> = {}, env: Reco
   on('process.run', (_: any, e: any) => {
     if (e.argv[0].endsWith('notifyutil')) ear.told++
     else if (!/p(grep|kill)$/.test(e.argv[0])) did.push(e.argv.join(' '))
-    return { value: { exitCode: e.argv[0].endsWith('pgrep') ? 1 : 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    return { value: { exitCode: e.argv[0].endsWith('pgrep') ? 1 : 0, stdout: says[e.argv[0].split('/').at(-1)] ?? '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
   on('agent.list', () => ({ value: [] }) as never)
   on('turn.abort', (_: any, e: any) => {
@@ -476,7 +486,9 @@ let drawn = 0
 const mountOn = ($: any) => $.ui.mount({ plugin: 'session-notifications', component: 'AbovePrompt', requestId: `new${drawn++}`, surface: 'desktop', props: PROPS } as never)
 const texts = async ($: any) => {
   const bar = await mountOn($)
-  const all = (await bar.findAll({ type: 'Text' })).map((t: any) => t.text).join(' / ')
+  const menu = (await bar.findAll({ type: 'Client' })).find((c: any) => c.key.startsWith('menu-'))
+  const found = [...(await bar.findAll({ type: 'Text' })), ...(menu ? await bar.findAll({ type: 'Text', in: menu.key }) : [])]
+  const all = found.map((t: any) => t.text).join(' / ')
   await bar.unmount()
   return all
 }
@@ -578,20 +590,36 @@ test('the shortcut opens the next session that needs the person, and follows the
   await settle()
   expect(opened().length).toBe(1)
 
+  // The next keys that are pressed become the shortcut. Pressing the old one then opens nothing.
   await pressOn($, 'settings')
-  let bar = await mountOn($)
-  await bar.input({ key: 'shortcut', text: 'n' })
-  await bar.unmount()
-  expect(await texts($)).toContain('Not a shortcut')
-  expect(store.options).toBe(undefined)
-  bar = await mountOn($)
-  await bar.input({ key: 'shortcut', text: 'Cmd+Shift+J' })
-  await bar.unmount()
+  const jumps = ear.key!
+  await pressOn($, 'shortcut')
+  await settle()
+  expect(await texts($)).toContain('Press the keys')
+  write(`${APPS}/local_a.json`, { title: 'A', cwd: '/x', standingAsk: { at: NOW + 3_700_000 } })
+  store.jumped = 0
+  await pass(22)
+  jumps()
+  await settle()
+  expect(opened().length).toBe(1)
+  ear.read!('806\n')
+  await settle()
+  expect(store.options.shortcut).toBe('shift+cmd+j')
+  expect(await texts($)).not.toContain('Press the keys')
   await pass(11)
   expect(did.filter(d => d.startsWith('key'))).toEqual(['key 45 6144', 'key 38 768'])
-  bar = await mountOn($)
-  await bar.input({ key: 'shortcut', text: '' })
-  await bar.unmount()
+  // Escape, Cancel and leaving the settings change nothing.
+  for (const stop of [() => ear.read!('53\n'), () => pressOn($, 'shortcut'), () => pressOn($, 'settings-done')]) {
+    await pressOn($, 'shortcut')
+    await settle()
+    expect(ear.read).toBeTruthy()
+    await stop()
+    await settle()
+    expect(ear.read).toBe(undefined)
+    expect(store.options.shortcut).toBe('shift+cmd+j')
+  }
+  await pressOn($, 'settings')
+  await pressOn($, 'shortcut-off')
   await pass(11)
   expect(ear.key).toBe(undefined)
 })
@@ -611,4 +639,202 @@ test('sessions are listed per project, and the settings are kept', async ($, on)
   expect(store.options).toEqual({ pauseAt: 90, remindAfter: 0, shortcut: 'ctrl+option+n', byProject: true })
   expect(await texts($)).toMatch(/garden \/ A \/ .*C \/ .*kitchen \/ B/)
   expect((await texts($)).match(/garden/g)?.length).toBe(1)
+})
+
+test('a right-click opens the menu of a session, and the app does what is picked', async ($, on) => {
+  const OLD = '11111111-2222-4333-8444-555555555555'
+  const files = {
+    [`${APPS}/local_a.json`]: JSON.stringify({ title: 'Recipes', cwd: '/kitchen', cliSessionId: OLD, standingAsk: { at: NOW - 5 } }),
+    [`${APPS}/local_b.json`]: JSON.stringify({ title: 'Garden', cwd: '/gone', standingAsk: { at: NOW - 6 } }),
+    '/kitchen': '',
+    '/Applications/iTerm.app': '',
+  }
+  const calls: string[] = []
+  const says: Record<string, string> = { archive_session: 'Refused: it is still working.' }
+  on('mcp.call', (_: any, e: any) => {
+    calls.push(`${e.tool} ${JSON.stringify(e.args ?? e.arguments ?? e.input)}`)
+    return { value: { content: [{ type: 'text', text: says[e.tool] ?? 'ok' }], isError: false } } as never
+  })
+  const NEW = '99999999-2222-4333-8444-555555555555'
+  const copied: string[] = []
+  on('ui.copy', (_: any, e: any) => {
+    copied.push(`${e.surface} ${e.text}`)
+    return { value: { isCopied: true } } as never
+  })
+  const box = { text: 'half a question' }
+  on('prompt.read', () => ({ value: { text: box.text, cursor: 0 } }) as never)
+  on('prompt.fill', (_: any, e: any) => {
+    box.text = e.text
+    return { isFilled: true, text: e.text, cursor: 0 } as never
+  })
+  const { did, pass, store } = await setup($, on, { isOpen: true }, {}, files, false, { find: `/h/.claude/projects/k/${OLD}.jsonl\n`, uuidgen: `${NEW.toUpperCase()}\n` })
+  await pass(2)
+  const point = async (key: string, ...events: object[]) => {
+    const bar = await mountOn($)
+    const row = await bar.find({ type: 'Client', key })
+    expect(row).toBeTruthy()
+    await bar.resize({ in: key, columns: 80, rows: 2 } as never)
+    for (const e of events) await bar.pointer({ in: key, x: 1, y: 0, ...e } as never)
+    await bar.unmount()
+  }
+  const down = (button: string, more = {}) => ({ type: 'down', button, ...more })
+  const up = (button: string, more = {}) => ({ type: 'up', button, ...more })
+
+  // The left button opens it, unless it is let go somewhere else.
+  await point('press-local_a', down('left'), up('left', { x: -3 }))
+  expect(did.filter(d => d.includes('/usr/bin/open'))).toEqual([])
+  await point('press-local_a', down('left'), up('left'))
+  expect(did.at(-1)).toBe('/usr/bin/open claude://claude.ai/epitaxy/local_a')
+
+  await point('press-local_a', down('right'), up('right'))
+  for (const label of ['Open in', 'Rename', 'Copy session ID', 'Nest under', 'Fork', 'Archive', 'Delete']) expect(await texts($)).toContain(label)
+  await pressOn($, 'menu-copy')
+  expect(copied).toEqual([`desktop ${OLD}`])
+  expect(await texts($)).toContain('Session ID copied')
+  expect(await texts($)).not.toContain('Fork')
+
+  // Ctrl and a click does the same, and once more closes it.
+  await point('press-local_a', down('left', { ctrl: true }), up('left', { ctrl: true }))
+  expect(await texts($)).toContain('Fork')
+  await point('press-local_a', down('right'))
+  expect(await texts($)).not.toContain('Fork')
+
+  // It closes when the mouse went off it for a moment.
+  const over = async (key: string, ...types: string[]) => {
+    const bar = await mountOn($)
+    for (const type of types) {
+      if (type.startsWith('+')) await bar.advance(Number(type))
+      else await bar.pointer({ in: key, type, x: 1, y: 0 } as never)
+    }
+    const isOpen = (await texts($)).includes('Fork')
+    await bar.unmount()
+    return isOpen
+  }
+  await point('press-local_a', down('right'))
+  expect(await over('menu-local_a', 'enter', 'move', 'leave', '+400', 'enter', '+20000')).toBe(true)
+  // Scrolled away under a mouse that is still, it stays, but not for ever.
+  expect(await over('menu-local_a', 'enter', 'leave', '+5000')).toBe(true)
+  expect(await over('menu-local_a', 'enter', 'leave', '+9000')).toBe(false)
+  await point('press-local_a', down('right'))
+  expect(await over('menu-local_a', 'enter', 'move', 'leave', '+800')).toBe(false)
+  // The same for the row it belongs to.
+  await point('press-local_a', down('right'))
+  const row = await mountOn($)
+  await row.pointer({ in: 'press-local_a', type: 'leave', x: 1, y: 0 } as never)
+  await row.advance(5000)
+  expect(await texts($)).toContain('Fork')
+  await row.pointer({ in: 'press-local_a', type: 'move', x: 1, y: 0 } as never)
+  await row.pointer({ in: 'press-local_a', type: 'leave', x: 1, y: 0 } as never)
+  await row.advance(800)
+  expect(await texts($)).not.toContain('Fork')
+  await row.unmount()
+
+  // The mouse picks what it is on: the third line under the first divider is Fork, the divider itself is nothing.
+  const click = (y: number, x = 3) => [{ ...down('left'), x, y, fine: { x, y } }, { ...up('left'), x, y, fine: { x, y } }]
+  await point('press-local_a', down('right'))
+  await point('menu-local_a', ...click(3.3))
+  expect(await texts($)).toContain('Fork')
+  await point('menu-local_a', ...click(4))
+  expect(copied.length).toBe(2)
+  await point('press-local_a', down('right'))
+  await point('menu-local_a', ...click(1))
+  expect(await texts($)).toContain('iTerm2')
+  await point('menu-local_a', ...click(1, 30))
+  expect(calls.pop()).toContain('open_session_in {"session_id":"local_a","target":"split"}')
+
+  // Under another one, and on its own again.
+  await point('press-local_b', down('right'))
+  await pressOn($, 'menu-nest')
+  await pressOn($, 'menu-under:local_a')
+  expect(store.nested).toEqual({ local_b: 'local_a' })
+  expect(store.board.notes.find((n: any) => n.id === 'local_b').parent).toBe('local_a')
+  await point('press-local_a', down('right'))
+  await pressOn($, 'menu-nest')
+  expect(await texts($)).toContain('There is no other session')
+  await point('press-local_b', down('right'))
+  await pressOn($, 'menu-nest')
+  await pressOn($, 'menu-under:')
+  expect(store.board.notes.find((n: any) => n.id === 'local_b').parent).toBe('')
+
+  // A second session gets a copy of the conversation, and the app opens that.
+  await point('press-local_a', down('right'))
+  await pressOn($, 'menu-fork')
+  const forked = did.slice(-4)
+  expect(forked[0]).toContain(`/h/.claude/projects -maxdepth 2 -name ${OLD}.jsonl`)
+  expect(forked[2]).toContain(`/h/.claude/projects/k/${OLD}.jsonl /h/.claude/projects/k/${NEW}.jsonl`)
+  expect(forked[2]).toContain('"customTitle":"Recipes (fork)"')
+  expect(forked[3]).toBe(`/usr/bin/open claude://resume?session=${NEW}`)
+  await point('press-local_b', down('right'))
+  await pressOn($, 'menu-fork')
+  expect(await texts($)).toContain('The conversation of this session was not found')
+
+  // Deleting is only written down, never over something that was typed.
+  await point('press-local_a', down('right'))
+  await pressOn($, 'menu-delete')
+  await pressOn($, 'menu-write')
+  expect(box.text).toBe('half a question')
+  box.text = ''
+  await point('press-local_a', down('right'))
+  await pressOn($, 'menu-delete')
+  await pressOn($, 'menu-write')
+  expect(box.text).toContain('local_a')
+  expect(calls).toEqual([])
+
+  await point('press-local_a', down('right'))
+  await pressOn($, 'menu-rename')
+  const bar = await mountOn($)
+  await bar.input({ key: 'menu-title', text: ' Soups ' })
+  await bar.unmount()
+  expect(calls.at(-1)).toContain('set_session_title {"session_id":"local_a","title":"Soups"}')
+  // Here at once, not after the next scan. Refused, the old name comes back.
+  expect(await texts($)).toContain('Soups')
+  expect(store.board.notes.map((n: any) => n.title)).toContain('Soups')
+  says.set_session_title = 'Refused: not now.'
+  await point('press-local_a', down('right'))
+  await pressOn($, 'menu-rename')
+  const again = await mountOn($)
+  await again.input({ key: 'menu-title', text: 'Stews' })
+  await again.unmount()
+  expect(await texts($)).toContain('Soups')
+  expect(await texts($)).not.toContain('Stews')
+
+  // Only what is installed, in the folder of the session.
+  await point('press-local_a', down('right'))
+  await pressOn($, 'menu-open')
+  expect(await texts($)).not.toContain('PhpStorm')
+  await pressOn($, 'menu-app:iTerm2')
+  expect(did.at(-1)).toBe('/usr/bin/open -a /Applications/iTerm.app /kitchen')
+  await point('press-local_b', down('right'))
+  await pressOn($, 'menu-open')
+  await pressOn($, 'menu-app:iTerm2')
+  expect(await texts($)).toContain('The folder of this session is gone')
+
+  // What the app refuses is said in the row.
+  await point('press-local_b', down('right'))
+  await pressOn($, 'menu-archive')
+  expect(await texts($)).toContain('it is still working')
+
+  store.off = ['menu']
+  await pass(22)
+  const plain = await mountOn($)
+  expect(await plain.find({ type: 'Client', key: 'press-local_a' })).toBeFalsy()
+  expect(await plain.find({ type: 'Button', key: 'open-local_a' })).toBeTruthy()
+  await plain.unmount()
+})
+
+test('a turn that the person stops shows as stopped, until the next one', async ($, on) => {
+  const { store, pass, write } = await setup($, on, { isOpen: true }, ME, { [`${APPS}/local_me.json`]: JSON.stringify({ title: 'Recipes', lastTurnEdgeAt: 1 }) })
+  await pass(12)
+  const end = async (turnId: string, isAborted: boolean, at: number) => {
+    await start($, turnId)
+    await $.turn.complete({ turnId, answer: '', isAborted, reason: isAborted ? 'aborted' : 'answer' } as never)
+    write(`${APPS}/local_me.json`, { title: 'Recipes', lastTurnEdgeAt: NOW + at })
+    await pass(12)
+  }
+  await end('t1', true, 20_000)
+  expect(await texts($)).toContain('stopped')
+  expect(store.board.notes[0].robot).toBe('nap')
+  await end('t2', false, 50_000)
+  expect(await texts($)).toContain('finished')
+  expect(store.stopped).toEqual({})
 })

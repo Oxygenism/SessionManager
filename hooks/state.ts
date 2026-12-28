@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface } from 'claude-code'
 
-import type { Feature, Later, Note, Notice, Options, Undo } from '../types'
+import type { Feature, Later, Menu, Note, Notice, Options, Undo } from '../types'
 import { OPTIONS } from './options'
 
 // What this session's own bar is drawn from. The engine wants every value read and written in the file that declares it.
@@ -16,9 +16,10 @@ const options = atom({ plugin: 'session-notifications', key: 'options' } as cons
 // The session whose time to come back is being chosen.
 const choosing = atom({ plugin: 'session-notifications', key: 'choosing' } as const, '')
 const undo = atom({ plugin: 'session-notifications', key: 'undo' } as const, { id: '', title: '' })
+const menu = atom({ plugin: 'session-notifications', key: 'menu' } as const, { id: '', sub: '' })
 const off = atom({ plugin: 'session-notifications', key: 'off' } as const, [])
 
-export type Values = { notes: Note[]; isOpen: boolean; view: '' | 'settings' | 'later'; later: Later; notice: Notice; folded: string[]; limit: string; off: Feature[]; options: Options; choosing: string; undo: Undo }
+export type Values = { notes: Note[]; isOpen: boolean; view: '' | 'settings' | 'later'; later: Later; notice: Notice; folded: string[]; limit: string; off: Feature[]; options: Options; choosing: string; undo: Undo; menu: Menu }
 
 export async function values($: EngineInterface): Promise<Values> {
   return {
@@ -33,6 +34,7 @@ export async function values($: EngineInterface): Promise<Values> {
     options: await read($, options),
     choosing: await read($, choosing),
     undo: await read($, undo),
+    menu: await read($, menu),
   }
 }
 
@@ -50,5 +52,6 @@ export async function change($: EngineInterface, to: Partial<Values>): Promise<v
   if (isNew('off')) await update($, off, () => to.off!)
   if (isNew('options')) await update($, options, () => to.options!)
   if (isNew('choosing')) await update($, choosing, () => to.choosing!)
+  if (isNew('menu')) await update($, menu, () => to.menu!)
   if (isNew('undo')) await update($, undo, () => to.undo!)
 }

@@ -1,17 +1,18 @@
 import type { Elements, EngineInterface, Register } from 'claude-code'
 
-import type { Feature, Later, Note, Notice, Options, Pause, Undo } from '../types'
-import { ask, bringBack, choose, dismiss, flip, fold, forget, open, pick, remind, setOption, setShortcut, show, showTab, toggle, typed } from './actions'
+import type { Feature, Item, Later, Menu, Note, Notice, Options, Pause, Undo } from '../types'
+import { ask, bringBack, choose, dismiss, flip, fold, forget, open, pick, remind, setOption, record, show, showTab, toggle, typed } from './actions'
 import { CHROME_LOGO, CLOCK, CLOCK_DOT, COG, CROSS, DOWN, LINK, OFF, ON, PAUSE, PLAY, RIGHT, STOP } from './icons'
 import { BACKGROUND, MARKS, STILL } from './marks'
+import { NO_MENU, act, openMenu, rename } from './menu'
 import { treeFrom } from './notes'
-import { choicesAt, whenOf } from './options'
+import { choicesAt, whenOf, shownAs } from './options'
 import { ROBOTS, dotsAgain, labelOf, leaving, robot } from './robots'
-import { values } from './state'
+import { change, values } from './state'
 
-type Ui = Pick<Elements['desktop'], 'Box' | 'Button' | 'Input' | 'Select' | 'Svg' | 'Text'>
+type Ui = Pick<Elements['desktop'], 'Box' | 'Button' | 'Client' | 'Input' | 'Select' | 'Svg' | 'Text'>
 // What every part of the bar is drawn from.
-type Look = { ui: Ui; list: Note[]; hidden: Feature[]; shut: string[]; later: number; columns: number; now: number; choosing: string; told: Notice; undo: Undo; byProject: boolean }
+type Look = { ui: Ui; list: Note[]; hidden: Feature[]; shut: string[]; later: number; columns: number; now: number; choosing: string; told: Notice; undo: Undo; byProject: boolean; menu: Menu }
 type Row = { n: Note; kids: Note[]; isKid: boolean }
 type Drawn = ReturnType<typeof h> | false | Drawn[]
 
@@ -48,6 +49,7 @@ const SETTINGS: [string, [Feature, string][]][] = [
     [
       ['pause', 'Pause and resume'],
       ['later', 'Later'],
+      ['menu', 'Right-click menu'],
     ],
   ],
   [
@@ -69,7 +71,7 @@ function stateOf(n: Note, { hidden, byProject, now }: Look): string {
   const step = [!hidden.includes('step') && n.step, !hidden.includes('progress') && n.progress, n.stuck && `no change for ${n.stuck}`].filter(Boolean).join(' · ')
   if (n.isReminder) return ['reminder', project].filter(Boolean).join(' · ')
   const working = n.pause ? [n.pause === 'now' ? 'stopping' : 'pausing', step] : n.isBackground ? ['in background', step] : [step || 'working']
-  const state = n.kind === 'working' ? working : [{ ask: n.isPermission ? 'needs permission' : 'needs input', done: 'finished', paused: n.pause === 'resume' ? 'resuming' : n.until ? `paused until ${whenOf(n.until, now).replace('today ', '')}` : 'paused' }[n.kind]]
+  const state = n.kind === 'working' ? working : [{ ask: n.isPermission ? 'needs permission' : 'needs input', done: n.isStopped ? 'stopped' : 'finished', paused: n.pause === 'resume' ? 'resuming' : n.until ? `paused until ${whenOf(n.until, now).replace('today ', '')}` : 'paused' }[n.kind]]
   return [...state, project].filter(Boolean).join(' · ')
 }
 
@@ -191,8 +193,8 @@ function check({ Box, Button, Svg, Text }: Ui, key: string, label: string, isOn:
   )
 }
 
-function settingsView($: EngineInterface, ui: Ui, hidden: Feature[], options: Options, told: Notice) {
-  const { Box, Button, Input, Select, Text } = ui
+function settingsView($: EngineInterface, ui: Ui, hidden: Feature[], options: Options, isRecording: boolean) {
+  const { Box, Button, Select, Text } = ui
   const choice = (key: 'pauseAt' | 'remindAfter', values: number[], unit: string) => (
     <Select
       key={key}
@@ -220,14 +222,23 @@ function settingsView($: EngineInterface, ui: Ui, hidden: Feature[], options: Op
           </Box>
         ))}
       </Box>
-      <Box flexDirection="column" gap="xs">
+      <Box flexDirection="column" gap="md">
         <Text dimColor size="footnote">
           Automatic
         </Text>
         {optionRow(ui, 'Pause all near the 5-hour limit', choice('pauseAt', [80, 85, 90, 95], '%'))}
         {optionRow(ui, 'Stuck and waiting reminders', choice('remindAfter', [5, 10, 15, 30, 60], ' min'))}
-        {optionRow(ui, 'Shortcut to the next session', <Input key="shortcut" value={options.shortcut} placeholder="off" submitLabel="Save" onSubmit={text => setShortcut($, text)} />)}
-        {told.id === 'shortcut' && <Text color="warning">{told.text}</Text>}
+        {optionRow(ui, 'Shortcut to the next session', isRecording ? (
+          <Box flexDirection="row" alignItems="center" gap="sm">
+            <Text>Press the keys…</Text>
+            <Button key="shortcut" plain dimColor label="Cancel" onPress={() => record($)} />
+          </Box>
+        ) : (
+          <Box flexDirection="row" alignItems="center" gap="sm">
+            <Button key="shortcut" label={options.shortcut ? shownAs(options.shortcut) : 'Choose keys'} onPress={() => record($)} />
+            {options.shortcut !== '' && <Button key="shortcut-off" plain dimColor label="Turn off" onPress={() => setOption($, { shortcut: '' })} />}
+          </Box>
+        ))}
       </Box>
     </Box>
   )
@@ -236,7 +247,7 @@ function settingsView($: EngineInterface, ui: Ui, hidden: Feature[], options: Op
 // A row that is one button as a whole, with smaller ones on its right end. `content` leaves room for those.
 // `mark` shows through the button from below. The app only stacks a Box over what came before if that has an absolute one in
 // it, so the one for the tools is there even without any.
-function wideRow({ Box, Button }: Ui, key: string, label: string, onPress: () => unknown, content: Drawn, tools: Drawn, mark: Drawn = false) {
+function wideRow({ Box, Button }: Ui, key: string, label: string, onPress: () => unknown, content: Drawn, tools: Drawn, mark: Drawn = false, press: Drawn = false) {
   return (
     <Box flexDirection="column">
       <Box position="absolute" top={0} bottom={0} left={0} flexDirection="row" alignItems="center">
@@ -246,6 +257,7 @@ function wideRow({ Box, Button }: Ui, key: string, label: string, onPress: () =>
         <Button key={key} plain label={label} onPress={onPress}>
           {content}
         </Button>
+        {press}
         <Box position="absolute" top={0} bottom={0} right={0} flexDirection="row" alignItems="center">
           {tools}
         </Box>
@@ -261,14 +273,24 @@ function markRoom({ ui: { Box }, hidden }: Look) {
 
 // The times to choose from for one session, and a field for any other. `then` gets the time, or undefined for none.
 function chooser($: EngineInterface, { Box, Button, Input, Text }: Ui, id: string, now: number, told: Notice, then: (due?: number) => Promise<void>) {
+  const label = (text: string) => (
+    <Box width={11} flexShrink={0}>
+      <Text dimColor>{text}</Text>
+    </Box>
+  )
   return (
     <Box flexDirection="column" gap="xs">
-      <Box flexDirection="row" flexWrap="wrap" alignItems="center" columnGap={1} rowGap="xs">
-        <Text dimColor>Remind me</Text>
-        {choicesAt(now).map(([label, at], i) => (
-          <Button key={`remind-${i}`} label={label} onPress={() => then(at)} />
-        ))}
-        <Button key="remind-none" label="No reminder" onPress={() => then()} />
+      <Box flexDirection="row" alignItems="center" gap="xs">
+        {label('Remind me')}
+        <Box flexDirection="row" flexWrap="wrap" flexShrink={1} columnGap="xs" rowGap="xs">
+          {choicesAt(now).map(([label, at], i) => (
+            <Button key={`remind-${i}`} label={label} onPress={() => then(at)} />
+          ))}
+          <Button key="remind-none" label="No reminder" onPress={() => then()} />
+        </Box>
+      </Box>
+      <Box flexDirection="row" alignItems="center" gap="xs">
+        {label('or at')}
         <Input key="remind-at" placeholder="16:30, fri 10:00, 2h" submitLabel="Set" onSubmit={text => typed($, id, text, then)} />
       </Box>
       {told.id === id && <Text color="warning">{told.text}</Text>}
@@ -382,6 +404,70 @@ function shortBar($: EngineInterface, look: Look) {
   )
 }
 
+// Over the button of a row, which stays for the keyboard. It covers the button's own highlight, so it brings one.
+function pressLayer({ ui: { Box, Client }, menu }: Look, id: string) {
+  return (
+    <Box key={`over-${id}`} position="absolute" top={0} bottom={0} left={0} right={0} hover={{ backgroundColor: '#8080801a' }}>
+      <Client key={`press-${id}`} module="./press.tsx" props={{ id, isOpen: menu.id === id }} width="100%" height="100%" />
+    </Box>
+  )
+}
+
+// What a right-click on a session offers, after the menu of the sidebar.
+// shortcut: no New window or Continue in cloud, the app has no tool for those on another session, add them once it has.
+function menuItems({ list, hidden, menu }: Look, n: Note): { items: Item[]; side: Item[]; text: string } {
+  const line = { act: '', label: '' }
+  const sub = (act: Menu['sub'], label: string, more: Partial<Item> = {}) => ({ act, label, note: '›', isOn: menu.sub === act, ...more })
+  const items = [
+    sub('open', 'Open in'),
+    { act: 'rename', label: 'Rename' },
+    line,
+    { act: 'copy', label: 'Copy session ID' },
+    !hidden.includes('tree') && sub('nest', 'Nest under'),
+    { act: 'fork', label: 'Fork' },
+    line,
+    { act: 'archive', label: 'Archive' },
+    // Not from within: the app would have to end this one first.
+    !n.isCurrent && sub('delete', 'Delete', { isDanger: true }),
+  ].filter(i => i !== false)
+  if (menu.sub === 'open') {
+    const split = n.isCurrent ? [] : [{ act: 'split', label: 'Split view' }, line]
+    return { items, side: [...split, ...(menu.apps ?? []).map(([label]) => ({ act: `app:${label}`, label }))], text: '' }
+  }
+  if (menu.sub === 'nest') {
+    // shortcut: all of them, without a search field, add one once the list gets longer than the window.
+    const groups = treeFrom(list)
+    const root = groups.find(g => g.note === n || g.kids.includes(n))?.note
+    const own = root !== n ? [{ act: 'under:', label: 'On its own' }, line] : []
+    // Only sessions at the top: one can then never end up under itself.
+    const side = [...own, ...groups.filter(g => g.note !== root).map(({ note: o }) => ({ act: `under:${o.id}`, label: o.title, note: cut(o.project || 'No folder', 14) }))]
+    return { items, side, text: side.length > 0 ? '' : 'There is no other session in the bar.' }
+  }
+  if (menu.sub === 'delete') return { items, side: [{ act: 'write', label: 'Write the request', isDanger: true }], text: 'Only Claude can ask the app to delete a session. This puts that request in your message box. Send it, and the app asks you to confirm.' }
+  return { items, side: [], text: '' }
+}
+
+// Something that belongs to a row, under its title.
+const underRow = (look: Look, content: Drawn) => (
+  <look.ui.Box flexDirection="row" gap="xs">
+    {markRoom(look)}
+    <look.ui.Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
+      {content}
+    </look.ui.Box>
+  </look.ui.Box>
+)
+
+function menuView($: EngineInterface, look: Look, n: Note) {
+  const { Box, Button, Client, Input } = look.ui
+  if (look.menu.sub !== 'rename') return <Client key={`menu-${n.id}`} module="./card.tsx" props={{ ...menuItems(look, n), isLeft: look.menu.isLeft === true }} />
+  return (
+    <Box flexDirection="row" alignItems="center" gap={1}>
+      <Input key="menu-title" value={n.title} submitLabel="Rename" onSubmit={text => rename($, n, text)} />
+      <Button key="menu-cancel" plain dimColor label="Cancel" onPress={e => act($, 'close', e.surface)} />
+    </Box>
+  )
+}
+
 function rowView($: EngineInterface, look: Look, { n, kids, isKid }: Row) {
   const { ui, hidden, columns } = look
   const { Box, Text } = ui
@@ -438,6 +524,7 @@ function rowView($: EngineInterface, look: Look, { n, kids, isKid }: Row) {
       {isKid && markRoom(look)}
       {mark(look, n)}
     </Box>,
+    look.hidden.includes('menu') ? false : pressLayer(look, n.id),
   )
 }
 
@@ -450,7 +537,7 @@ function fullBar($: EngineInterface, look: Look, used: string) {
   // The list is sorted, so the project with the most urgent session comes first.
   const projects = look.byProject ? [...new Set(groups.map(g => g.note.project))] : []
   const draw = (some: typeof groups) =>
-    rowsOf(some).map(row => [rowView($, look, row), look.choosing === row.n.id && isClearable(row.n) && chooser($, ui, row.n.id, look.now, look.told, due => dismiss($, row.n, 'later', due))])
+    rowsOf(some).map(row => [rowView($, look, row), look.menu.id === row.n.id && !hidden.includes('menu') && underRow(look, menuView($, look, row.n)), look.choosing === row.n.id && isClearable(row.n) && underRow(look, chooser($, ui, row.n.id, look.now, look.told, due => dismiss($, row.n, 'later', due)))])
   return (
     <Box flexDirection="column" gap={hidden.includes('line') ? 0 : 'sm'}>
       {/* On top: a long list scrolls, and takes everything under it out of sight. */}
@@ -473,18 +560,35 @@ function fullBar($: EngineInterface, look: Look, used: string) {
 }
 
 export const bar: Register = on => {
+  // Whether the app could not run the layer that hears a right-click. The button under it still opens the session.
+  let isDeaf = false
+  on('ui.fault', { component: 'AbovePrompt' }, (_, e, next) => {
+    isDeaf = true
+    return next(e)
+  })
+  on('ui.message', { component: 'AbovePrompt' }, async ($, e, next) => {
+    const { id, isMenu, act: what } = (e.data ?? {}) as { id?: unknown; isMenu?: unknown; act?: unknown }
+    if (typeof what === 'string') await act($, what, e.surface)
+    const n = (await values($)).notes.find(n => n.id === id)
+    if (n && isMenu === true) await openMenu($, n.id)
+    else if (n) {
+      await change($, { menu: NO_MENU })
+      await openNote($, n)
+    }
+    return next(e)
+  })
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    const { notes, isOpen, view, later, notice, folded, limit, off, options, choosing, undo } = await values($)
+    const { notes, isOpen, view, later, notice, folded, limit, off, options, choosing, undo, menu } = await values($)
     const list = notes.filter(n => !off.includes(n.kind as Feature))
     const kept = off.includes('later') ? 0 : Object.keys(later).length
     // With everything switched off, an empty row stays where it can be switched on again. So does the way to the list for later.
     if (e.props.hasSurvey || (list.length === 0 && !isAllOff(off) && !view && kept === 0 && undo.id === '')) return next(e)
 
     const ui = $.ui.resolve(e as typeof e & { surface: 'desktop' })
-    if (view === 'settings') return settingsView($, ui, off, options, notice)
+    if (view === 'settings') return settingsView($, ui, off, options, choosing === 'shortcut')
     const now = await $.clock.now()
     if (view === 'later') return laterView($, ui, later, { now, choosing, told: notice, undo })
-    const look: Look = { now, choosing, told: notice, undo, byProject: options.byProject, ui, list, hidden: off, shut: folded, later: kept, columns: e.props.bodyColumns }
+    const look: Look = { now, choosing, told: notice, undo, menu, byProject: options.byProject, ui, list, hidden: isDeaf ? [...off, 'menu'] : off, shut: folded, later: kept, columns: e.props.bodyColumns }
     return isOpen && list.length > 0 ? fullBar($, look, off.includes('usage') ? '' : limit) : shortBar($, look)
   })
 }

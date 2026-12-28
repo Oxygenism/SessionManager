@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 import { activityFrom, appFrom, duration, notesFrom, pickedUp, changedFrom, jobsFrom, planAfter, limitOf, ongoing, shareOf, soundFor, tabFrom, treeFrom, usageAfter, withRobots, freeAt, holdFor, progressOf, reminderFor, withDue } from '../hooks/notes'
-import { choicesAt, dueFrom, keyOf, whenOf } from '../hooks/options'
+import { choicesAt, dueFrom, keyOf, whenOf, readKey, shortcutOf } from '../hooks/options'
 import type { App, Proc, Scan, Usage } from '../hooks/notes'
 import { ROBOTS, changeTime, dotsAgain, leaving, robot, robotsOf } from '../hooks/robots'
 import type { Note } from '../types'
@@ -123,8 +123,8 @@ test('every robot fits the drawing, stands still when told, and its change ends 
     const parts = [...loop.matchAll(/animation:\w+ ([\d.]+)s 0s/g)].map(m => Number(m[1]))
     expect(parts.length).toBeGreaterThan(0)
     expect(parts.some(s => [1.1, 1.45].some(intro => Math.abs((before - intro) / s - Math.round((before - intro) / s)) < 0.001))).toBe(true)
-    // What waits for the person goes on, the rest comes to rest.
-    expect(loop.includes('infinite')).toBe([...robotsOf('permission'), ...robotsOf('ask')].includes(name))
+    // None of them comes to rest.
+    expect(loop).toContain('infinite')
   }
 })
 
@@ -411,6 +411,9 @@ test('a paused session is listed as such, makes no sound, and only a session tha
   const at = (status: string, edge: number) => ({ ...scan({ a: app({ edge }) }, [proc('a', status)]), at: t })
   expect(soundFor(at('busy', t - 90_000), at('idle', t), {}, [])).toBe('done')
   expect(soundFor(at('busy', t - 90_000), at('idle', t), {}, [], { a: 'paused' })).toBe(undefined)
+  // Nor for one the person stopped, and that one does not celebrate.
+  expect(soundFor(at('busy', t - 90_000), at('idle', t), {}, [], { a: t })).toBe(undefined)
+  expect(withRobots([{ ...notes[0]!, kind: 'done', isStopped: true }], [])[0]!.robot).toBe('nap')
 })
 
 test('the buttons pause all or one, stop what is still pausing, and resume', async ($, on) => {
@@ -712,5 +715,11 @@ test('a shortcut needs a key macOS knows, and more than Shift for a letter', asy
   expect(keyOf('Cmd + Shift + J')).toEqual({ code: 38, modifiers: 768 })
   expect(keyOf('f6')).toEqual({ code: 97, modifiers: 0 })
   expect(keyOf('cmd+j')).toEqual({ code: 38, modifiers: 256 })
+  expect(shortcutOf(6144 + 45)).toBe('ctrl+option+n')
+  expect(shortcutOf(97)).toBe('f6')
+  // Never something that is typed, nor Cmd+C or Escape, and what comes out is one that macOS takes.
+  for (const bad of [45, 512 + 45, 256 + 8, 53, 0, Number('')]) expect([bad, shortcutOf(bad)]).toEqual([bad, ''])
+  const all = readKey.at(-1)!.split(' ').map(Number).filter(n => n !== 53)
+  expect(all.every(n => keyOf(shortcutOf(n)) && keyOf(shortcutOf(n))!.code + keyOf(shortcutOf(n))!.modifiers === n)).toBe(true)
   for (const bad of ['', 'n', 'shift+n', 'ctrl+', 'hyper+n', 'ctrl+foo', 'ctrl', "ctrl+n; rm -rf /"]) expect([bad, keyOf(bad)]).toEqual([bad, undefined])
 })

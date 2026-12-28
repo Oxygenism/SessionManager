@@ -1,8 +1,9 @@
 import type { EngineInterface } from 'claude-code'
 
 import type { Feature, Later, Note, Options, Pause, Undo } from '../types'
-import { dueFrom, keyOf } from './options'
+import { dueFrom, readKey, shortcutOf } from './options'
 import type { Exit } from './robots'
+import { NO_MENU } from './menu'
 import { change, values } from './state'
 import { TICK, draw, leave, letGo, optionsOf, put, stay, unarchive } from './store'
 
@@ -37,7 +38,8 @@ export async function showTab($: EngineInterface, tab: string | undefined): Prom
 }
 
 export async function show($: EngineInterface, wanted: '' | 'settings' | 'later'): Promise<void> {
-  await change($, { view: wanted, choosing: '', notice: { id: '', text: '' } })
+  stopRecording()
+  await change($, { view: wanted, menu: NO_MENU, choosing: '', notice: { id: '', text: '' } })
 }
 
 export async function toggle($: EngineInterface): Promise<void> {
@@ -72,10 +74,31 @@ export async function setOption($: EngineInterface, to: Partial<Options>): Promi
   await draw($)
 }
 
-export async function setShortcut($: EngineInterface, text: string): Promise<void> {
-  const wanted = text.trim().toLowerCase()
-  if (wanted === '' || keyOf(wanted)) await setOption($, { shortcut: wanted })
-  else await change($, { notice: { id: 'shortcut', text: 'Not a shortcut. Try ctrl+option+n, cmd+shift+j or f6.' } })
+let recorder: ReturnType<EngineInterface['process']['spawn']> | undefined
+
+function stopRecording(): void {
+  void recorder?.return(undefined as never).catch(() => {})
+  recorder = undefined
+}
+
+// Makes the next keys that are pressed the shortcut. Once more, or nothing for ten seconds, leaves it as it was.
+export async function record($: EngineInterface): Promise<void> {
+  if (recorder) {
+    stopRecording()
+    return change($, { choosing: '' })
+  }
+  const mine = $.process.spawn({ argv: readKey })
+  recorder = mine
+  await change($, { choosing: 'shortcut' })
+  void (async () => {
+    let text = ''
+    for await (const chunk of mine) if (chunk.stream === 'stdout') text += chunk.text
+    if (recorder !== mine) return
+    recorder = undefined
+    const shortcut = shortcutOf(Number(text))
+    if (shortcut) await setOption($, { shortcut })
+    await change($, { choosing: '' })
+  })().catch(() => {})
 }
 
 const UNDO_TIME = 8 * TICK
@@ -127,7 +150,7 @@ export async function dismiss($: EngineInterface, n: Note, how: Exit = 'close', 
 
 // Opens or closes the choice of a time for this one.
 export async function choose($: EngineInterface, id: string): Promise<void> {
-  await change($, { choosing: (await values($)).choosing === id ? '' : id, notice: { id: '', text: '' } })
+  await change($, { menu: NO_MENU, choosing: (await values($)).choosing === id ? '' : id, notice: { id: '', text: '' } })
 }
 
 // Reads a time that was typed. Says so if it is none.
@@ -148,6 +171,8 @@ export async function remind($: EngineInterface, id: string, due?: number): Prom
 // Opens the next session that needs the person, or whose reminder is due. From one of those to the one after it.
 export async function jump($: EngineInterface): Promise<void> {
   const { notes, off } = await values($)
+  // Pressed to choose it once more.
+  if (recorder) return
   const list = notes.filter(n => (n.kind === 'ask' && !off.includes('ask')) || n.isReminder)
   const next = list[(list.findIndex(n => n.isCurrent) + 1) % list.length]
   if (!next || next.isCurrent) return

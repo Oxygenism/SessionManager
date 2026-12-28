@@ -12,9 +12,7 @@ mkdirSync(OUT)
 const save = (name, svg) => writeFileSync(new URL(`${name}.svg`, OUT), svg.replace(/\n\s*/g, '\n'))
 const FONT = "-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif"
 
-// In the bar most robots come to rest after a minute. A reader may scroll down later than that.
-const endless = svg => svg.replace(/(animation:\w+ [\d.]+s [\d.-]+s) \d+/g, '$1 infinite')
-const alive = (name, from = 0) => endless(robot(name, from, false))
+const alive = (name, from = 0) => robot(name, from, false)
 
 // Puts a drawing inside another one. Styles apply to a whole file, so its names get a prefix of their own.
 let count = 0
@@ -72,7 +70,7 @@ const pixels = (word, x, y, size, fill) =>
   )
 }
 
-const THEMES = { light: { back: '#ffffff', edge: '#dedcd4', ink: '#1f1e1c', dim: '#73716a' }, dark: { back: '#262624', edge: '#42413d', ink: '#f3f1ea', dim: '#a3a199' } }
+const THEMES = { light: { back: '#ffffff', edge: '#dedcd4', ink: '#1f1e1c', dim: '#73716a', card: '#f5f4ee', red: '#b3261e' }, dark: { back: '#262624', edge: '#42413d', ink: '#f3f1ea', dim: '#a3a199', card: '#30302d', red: '#f2857b' } }
 const { CLOCK, CLOCK_DOT, COG, CROSS, DOWN, PAUSE, PLAY, CHROME_LOGO, LINK } = icons
 const ROWS = [
   { mark: alive('wave'), title: 'Teach the toaster to sing', state: 'needs permission', line: 'toaster-choir | permission prompt | ~4% of 5 h limit', tools: [CLOCK, CROSS] },
@@ -96,7 +94,7 @@ function tools(list, right, middle) {
     return inset(tool, x + 8, middle - 9, 18, 18)
   }).join('')
 }
-for (const [theme, { back, edge, ink, dim }] of Object.entries(THEMES)) {
+for (const [theme, { back, edge, ink, dim, card, red }] of Object.entries(THEMES)) {
   const frame = (width, height, label, body) =>
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" font-family="${FONT}" role="img" aria-label="${label}">
     <rect x=".5" y=".5" width="${width - 1}" height="${height - 1}" rx="12" fill="${back}" stroke="${edge}"/>${body}</svg>`
@@ -121,6 +119,26 @@ for (const [theme, { back, edge, ink, dim }] of Object.entries(THEMES)) {
       ].join('\n')),
     )
   }
+  // The menu of one row, with the sessions it can go under next to it. A line without a name divides.
+  const list = (x, y, wide, items) => {
+    let at = y + 6
+    const rows = items.map(([label, note = '', { isOn, fill = ink } = {}]) => {
+      const from = at
+      at += label ? 28 : 9
+      if (!label) return `<path d="M${x + 1} ${from + 4.5}H${x + wide - 1}" stroke="${edge}"/>`
+      return (isOn ? `<rect x="${x + 4}" y="${from}" width="${wide - 8}" height="28" rx="5" fill="#808080" fill-opacity=".17"/>` : '') + text(x + 14, from + 19, label, { fill }) + text(x + wide - 14, from + 19, note, { fill: dim, anchor: 'end' })
+    })
+    return `<rect x="${x}" y="${y}" width="${wide}" height="${at - y + 6}" rx="8" fill="${card}" stroke="${edge}"/>${rows.join('')}`
+  }
+  const picked = ROWS.find(r => r.title.includes('pirate'))
+  save(
+    `menu-${theme}`,
+    frame(width, 298, 'The right-click menu of a made-up session, with Nest under open', [
+      inset(picked.mark, 14, 14, 34, 26) + text(58, 24, picked.title, { fill: ink }) + text(width / 2 + 10, 24, picked.state, { fill: dim }) + text(58, 41, picked.line, { fill: dim, size: 12 }) + tools(picked.tools, width - 12, 27),
+      list(58, 54, 210, [['Open in', '›'], ['Rename'], [''], ['Copy session ID'], ['Nest under', '›', { isOn: true }], ['Fork'], [''], ['Archive'], ['Delete', '›', { fill: red }]]),
+      list(276, 54, 340, ROWS.filter(r => !r.isKid && r !== picked).map(r => [r.title, r.line.split(' | ')[0]])),
+    ].join('\n')),
+  )
   save(
     `bar-small-${theme}`,
     frame(width, 48, 'The collapsed bar with three made-up sessions', [

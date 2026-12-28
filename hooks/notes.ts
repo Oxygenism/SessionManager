@@ -1,6 +1,6 @@
 import type { Body, Feature, Kind, Later, Note, Pause } from '../types'
 import { robotsOf } from './robots'
-import type { RobotKind } from './robots'
+import type { Robot, RobotKind } from './robots'
 
 // What the desktop app's own record of a session says (claude-code-sessions/**/local_<id>.json).
 export type App = { mtime: number; title: string; project: string; edge: number; ask: number; isBlocked: boolean; isArchived: boolean; question: string; summary: string; parent?: string }
@@ -194,7 +194,7 @@ export function withRobots(notes: Note[], before: Note[]): Note[] {
   return notes.map(n => {
     const kind = robotKind(n)
     if (!kind) return n
-    const choice = robotsOf(kind)
+    const choice: Robot[] = n.isStopped ? ['nap'] : robotsOf(kind)
     const had = choice.find(name => name === old.get(n.id)?.robot)
     return { ...n, robot: had ?? choice[[...`${n.id}${n.at}`].reduce((sum, c) => (sum * 31 + c.charCodeAt(0)) % 9973, 0) % choice.length] }
   })
@@ -233,13 +233,14 @@ export function treeFrom(list: Note[]): { note: Note; kids: Note[] }[] {
   return [...groups].map(([note, kids]) => ({ note, kids }))
 }
 
-// What to play a sound for: a session that got finished or asks something since the scan before.
-export function soundFor(old: Scan, next: Scan, cleared: Cleared, hidden: Feature[], pauses: Pauses = {}): 'ask' | 'done' | undefined {
+// What to play a sound for: a session that got finished or asks something since the scan before. Not one that is `quiet`: the
+// person paused or stopped that.
+export function soundFor(old: Scan, next: Scan, cleared: Cleared, hidden: Feature[], quiet: Record<string, unknown> = {}): 'ask' | 'done' | undefined {
   // The very first scan finds everything at once.
   if (old.at === 0 || hidden.includes('sound')) return undefined
   // The app saves its summary just after the turn, and only that tells finished from needs input. Not every turn gets one.
   const settled = (scan: Scan) =>
-    notesFrom(scan, cleared, {}, '').filter(n => !pauses[n.id] && (n.kind === 'ask' || (n.kind === 'done' && (n.detail || scan.at - n.at > 10_000))))
+    notesFrom(scan, cleared, {}, '').filter(n => !quiet[n.id] && (n.kind === 'ask' || (n.kind === 'done' && (n.detail || scan.at - n.at > 10_000))))
   const before = new Map(settled(old).map(n => [n.id, n.at]))
   // One turn's end and its question carry slightly different times: half a minute keeps that at one sound.
   const fresh = settled(next).filter(n => !hidden.includes(n.kind as Feature) && n.at > (before.get(n.id) ?? 0) + 30_000)
