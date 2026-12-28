@@ -114,7 +114,7 @@ Click a row to open that session, or right-click it for [more](#right-click-menu
 | | Button | What happens |
 | :---: | --- | --- |
 | <img src="docs/images/icon-remove.svg" width="22" alt=""> | **Remove** | Takes the notification away. The session itself stays in the sidebar. **Undo** is there for 8 seconds |
-| <img src="docs/images/icon-later.svg" width="22" alt=""> | **Later** | Puts the session away and asks when to bring it back: tonight, tomorrow, Monday, or a time you type, such as `16:30`, `fri 10:00`, `3 jan 9:00` or `2h` |
+| <img src="docs/images/icon-later.svg" width="22" alt=""> | **Later** | Puts the session away and asks when to bring it back: tonight, tomorrow, Monday, or a time you type, such as `16:30`, `fri 10:00`, `3 jan 9:00` or `2h`. A paused session stays paused, and is back at that time or once it is resumed |
 | <img src="docs/images/icon-reminder.svg" width="22" alt=""> | **Later, with a dot** | There is something on that list. Click it on the top line to see it |
 | <img src="docs/images/icon-pause.svg" width="22" alt=""> | **Pause** | Lets the running command finish, then stops the session. A paused session uses no tokens |
 | <img src="docs/images/icon-stop.svg" width="22" alt=""> | **Stop now** | While a session is pausing: cuts off the running command too |
@@ -139,11 +139,13 @@ Right-click a session in the expanded bar, or hold Ctrl and click:
 | **Copy session ID** | Copies the ID of the conversation |
 | **Nest under** | Puts the session under another one, or on its own again. Only in the bar: the sidebar keeps its own order. Not there when "Group linked sessions" is off |
 | **Fork** | Copies the conversation and opens the copy as a new session, named "… (fork)". Both work in the same folder |
-| **Send findings to** | Asks this session to send another one in the bar a report: what it did, what it found and how it knows, what it did not check, and what is still open. It gets that as a prompt from you, so it costs a turn. A working session does it after its turn, others usually within 10 seconds. Not for a paused session |
+| **Send findings to** | Asks this session to send another one of the same project a report: what it did, what it found and how it knows, what it did not check, and what is still open. You see the exact prompt first, and nothing goes out until you press **Send**. The report is written after that, and you don't get to approve it. It costs a turn. Not for a paused session |
 | **Archive** | The same as in the sidebar, so it can clean up the session's worktree |
 | **Delete** | Puts a request in your message box. Nothing is deleted until you send it and confirm in the app. Not there for the session you are in |
 
 The menu closes when you move the mouse away from it. The app does the work, so it may ask you first or refuse. The row then says why.
+
+For **Send findings to**, the same project means the same folder, or a worktree of it. A folder elsewhere with the same name doesn't count. Sessions without a folder are offered to each other, with a warning.
 
 ### Jump to whoever needs you
 
@@ -183,6 +185,7 @@ The cog opens them. They apply to all sessions.
 | Right-click menu | Without it, a right-click does nothing | on |
 | Animations | Without them, dots and robots stand still. "Reduce motion" in macOS does the same. Six moving robots take about 5% of one processor core | on |
 | Sound | Plays when a session finishes, needs input or comes back | on |
+| Sessions shown at once | With a number, from 2 to 10, the bar is as high as that many sessions, and you scroll for the rest. The most urgent ones are on top, whatever their project | All |
 | Pause all near the 5-hour limit | Pauses at 80, 85, 90 or 95% | off |
 | Stuck and waiting reminders | The hourglass, and a second sound for a question that waits | 10 min |
 | Shortcut to the next session | See [above](#jump-to-whoever-needs-you) | Ctrl+Option+N |
@@ -196,7 +199,7 @@ Everything stays on your Mac. The mod makes no network connections of its own an
 - the app's own session records in `~/Library/Application Support/Claude/claude-code-sessions`: title, folder, times, and the summary the app makes after each turn
 - `~/.claude/sessions/<pid>.json`, for whether a session is busy. It never reads the `.key` files next to those
 
-**Fork** is the only thing that touches a conversation file: it copies the one in `~/.claude/projects` and leaves the original as it is. For **Send findings to**, the mod only passes on the request. Claude writes the report and sends it to the other session.
+**Fork** is the only thing that touches a conversation file: it copies the one in `~/.claude/projects` and leaves the original as it is. For **Send findings to**, the mod only passes on the prompt you approved. Claude writes the report and sends it to the other session.
 
 <details>
 <summary><b>It runs these macOS programs</b></summary>
@@ -209,6 +212,7 @@ Everything stays on your Mac. The mod makes no network connections of its own an
 | `open` | Going to a session or to Chrome, and opening a session's folder in another app |
 | `find`, `uuidgen`, `sh`, `sed` | **Fork**: finding the conversation, and copying it under a new ID |
 | `afplay` | The sounds |
+| `sleep` | Only with a number at "Sessions shown at once": keeping the list where you scrolled it. One for each session you scroll in, for ten minutes at most |
 | `osascript` | Showing a Chrome tab. It reads the numbers of the open tabs, not their titles or addresses. macOS asks you once whether Claude may control Chrome |
 | `osascript` | Waiting for the shortcut, one for each session on screen. macOS only tells it about that one key, so it sees nothing else you type. It takes about 45 MB of memory |
 | `osascript` | Choosing a new shortcut. For ten seconds at most, macOS tells it about every possible shortcut, but not about what you type |
@@ -223,6 +227,7 @@ Everything stays on your Mac. The mod makes no network connections of its own an
 - A command that never ends, such as a dev server, keeps its session "in background".
 - A long command looks the same as one that hangs. The hourglass can't tell them apart.
 - The bar shows the same in every session: with the Later list or the settings open, they stay open when you go to another one.
+- With a number at "Sessions shown at once", the list can go back to the top about ten minutes after you scroll.
 - A notification goes away by itself when the session works again, when you archive it, and after a week.
 
 ## Development

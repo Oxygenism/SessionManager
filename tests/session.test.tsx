@@ -11,7 +11,7 @@ const setup = async ($: any, on: any, store: Record<string, any> = {}, env: Reco
   const versions: Record<string, number> = {}
   const times: Record<string, number> = {}
   // Its listener, while there is one, and how often it told the others.
-  const ear: { hears?: () => void; key?: () => void; read?: (text: string) => void; told: number } = { told: 0 }
+  const ear: { hears?: () => void; key?: () => void; read?: (text: string) => void; rested?: () => void; told: number } = { told: 0 }
   on('session.surfaces', () => ({ value: isShown ? ['desktop'] : [] }) as never)
   on('session.state', (_: any, e: any) => ({ status: e.status }))
   on('session.attach', (_: any, e: any) => ({ clientId: e.clientId }))
@@ -86,7 +86,8 @@ const setup = async ($: any, on: any, store: Record<string, any> = {}, env: Reco
   }))
   on('fs.read', (_: any, e: any) => ({ value: files[e.path] ?? '' }))
   on('fs.exists', (_: any, e: any) => ({ value: e.path in files }))
-  on('process.run', (_: any, e: any) => {
+  on('process.run', async (_: any, e: any) => {
+    if (e.argv[0] === 'sleep') await new Promise<void>(done => (ear.rested = done))
     if (e.argv[0].endsWith('notifyutil')) ear.told++
     else if (!/p(grep|kill)$/.test(e.argv[0])) did.push(e.argv.join(' '))
     return { value: { exitCode: e.argv[0].endsWith('pgrep') ? 1 : 0, stdout: says[e.argv[0].split('/').at(-1)] ?? '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
@@ -638,7 +639,7 @@ test('sessions are listed per project, and the settings are kept', async ($, on)
   await bar.select({ key: 'remindAfter', value: '0' })
   await bar.unmount()
   await pressOn($, 'settings-done')
-  expect(store.options).toEqual({ pauseAt: 90, remindAfter: 0, shortcut: 'ctrl+option+n', byProject: true })
+  expect(store.options).toEqual({ pauseAt: 90, remindAfter: 0, shortcut: 'ctrl+option+n', shown: 0, byProject: true })
   expect(await texts($)).toMatch(/garden \/ A \/ .*C \/ .*kitchen \/ B/)
   expect((await texts($)).match(/garden/g)?.length).toBe(1)
 
@@ -674,7 +675,7 @@ test('a right-click opens the menu of a session, and the app does what is picked
     box.text = e.text
     return { isFilled: true, text: e.text, cursor: 0 } as never
   })
-  const { did, pass, store } = await setup($, on, { isOpen: true }, {}, files, false, { find: `/h/.claude/projects/k/${OLD}.jsonl\n`, uuidgen: `${NEW.toUpperCase()}\n` })
+  const { did, pass, store, write } = await setup($, on, { isOpen: true }, {}, files, false, { find: `/h/.claude/projects/k/${OLD}.jsonl\n`, uuidgen: `${NEW.toUpperCase()}\n` })
   await pass(2)
   const point = async (key: string, ...events: object[]) => {
     const bar = await mountOn($)
@@ -787,11 +788,37 @@ test('a right-click opens the menu of a session, and the app does what is picked
   expect(await texts($)).toContain('The conversation of this session was not found')
 
   // Not loaded, a session is asked through the app. A loaded one gets it from its own mod.
+  write(`${APPS}/local_c.json`, { title: 'Oven', cwd: '/kitchen/.claude/worktrees/oven', standingAsk: { at: NOW - 7 } })
+  write(`${APPS}/local_d.json`, { title: 'Boat', cwd: '/other/kitchen', standingAsk: { at: NOW - 8 } })
+  await pass(22)
   await point('press-local_a', down('right'))
   await pressOn($, 'menu-send')
-  await pressOn($, 'menu-to:local_b')
-  expect(calls.pop()).toMatch(/^send_message .*"session_id":"local_a".*Garden.*local_b/)
-  expect(await texts($)).toContain('Asked to send its findings to Garden')
+  // Only to the same project folder, or a worktree of it. Not to another folder with the same name.
+  const listed = (await texts($)).split('Delete')[1]
+  expect(listed).toContain('Oven')
+  for (const title of ['Recipes', 'Garden', 'Boat']) expect(listed).not.toContain(title)
+  // Nothing goes out before the person has read it and said yes.
+  await pressOn($, 'menu-to:local_c')
+  const asked = await texts($)
+  expect(asked).toContain('Send findings to Oven?')
+  expect(asked).toContain('Send your findings to the session')
+  expect(asked).not.toContain('have no folder')
+  await pressOn($, 'menu-cancel')
+  expect(calls).toEqual([])
+  await point('press-local_a', down('right'))
+  await pressOn($, 'menu-send')
+  await pressOn($, 'menu-to:local_c')
+  await pressOn($, 'menu-yes')
+  const sent = calls.pop()!
+  expect(sent).toMatch(/^send_message .*"session_id":"local_a".*Oven.*local_c/)
+  // What was sent is what was shown.
+  expect(asked).toContain(JSON.parse(sent.slice(sent.indexOf('{'))).message.split('The request is: ')[1])
+  expect(await texts($)).toContain('Asked to send its findings to Oven')
+  await point('press-local_b', down('right'))
+  await pressOn($, 'menu-send')
+  expect(await texts($)).toContain('no other session of this project')
+  await pressOn($, 'menu-send')
+  await point('press-local_b', down('right'))
 
   // Deleting is only written down, never over something that was typed.
   await point('press-local_a', down('right'))
@@ -878,6 +905,7 @@ test('a session is asked for its findings as by the person, once, and not when i
     await bar.unmount()
     await pressOn($, 'menu-send')
     await pressOn($, 'menu-to:local_b')
+    if (!store.paused?.local_me) await pressOn($, 'menu-yes')
   }
   const prompts = () => did.filter(d => d.startsWith('prompt')).length
   await send()
@@ -907,4 +935,78 @@ test('all sessions show the same view', async ($, on) => {
   store.board = { ...store.board, view: '', at: NOW + 30_000 }
   await pass(11)
   expect(await texts($)).toContain('Asks')
+})
+
+test('a paused session can wait for later: it stays paused, comes back as a reminder, and is never lost', async ($, on) => {
+  const files = { [`${APPS}/local_a.json`]: JSON.stringify({ title: 'Garden', cwd: '/x', lastTurnEdgeAt: NOW - 60_000 }) }
+  const { store, pass, write } = await setup($, on, { isOpen: true, off: ['motion'], paused: { local_a: 'paused' } }, {}, files)
+  await pass(2)
+  await pressOn($, 'later-local_a')
+  const bar = await mountOn($)
+  await bar.input({ key: 'remind-at', text: '2 min' })
+  await bar.unmount()
+  expect([store.board.notes, Object.keys(store.board.later), store.paused]).toEqual([[], ['local_a'], { local_a: 'paused' }])
+  // The end of the turn that the pause cut off is written down late. That is no new turn.
+  write(`${APPS}/local_a.json`, { title: 'Garden', cwd: '/x', lastTurnEdgeAt: NOW + 20_000 })
+  await pass(60)
+  expect(store.board.notes).toEqual([])
+  await pass(80)
+  expect(store.board.notes).toMatchObject([{ id: 'local_a', kind: 'paused', pause: 'paused', isReminder: true }])
+  expect(await texts($)).toContain('reminder · paused')
+  // Off the list it is in the bar again, as nothing else would bring it back.
+  await pressOn($, 'later-local_a')
+  await pressOn($, 'remind-none')
+  expect(store.board.notes).toEqual([])
+  await pressOn($, 'later-view')
+  await pressOn($, 'forget-local_a')
+  expect(store.board.notes).toMatchObject([{ id: 'local_a', kind: 'paused' }])
+  // Resumed from elsewhere it does not stay hidden either.
+  await pressOn($, 'later-done')
+  await pressOn($, 'later-local_a')
+  await pressOn($, 'remind-none')
+  store.paused = { local_a: 'resume' }
+  await pass(11)
+  expect(store.board.notes).toMatchObject([{ id: 'local_a', pause: 'resume' }])
+})
+
+test('the bar is as high as the number of sessions chosen, and the rest scrolls, the most urgent on top', async ($, on) => {
+  const files = Object.fromEntries(['a', 'b', 'c', 'd', 'e'].map((id, i) => [`${APPS}/local_${id}.json`, JSON.stringify({ title: `Task ${id}`, cwd: `/p${i % 2}`, standingAsk: { at: NOW - i } })]))
+  const { store, pass } = await setup($, on, { isOpen: true, options: { shown: 3, byProject: true } }, {}, files)
+  await pass(2)
+  const rest = async () => {
+    const bar = await mountOn($)
+    const found = (await bar.find({ type: 'Box', key: 'rest' })) as any
+    await bar.unmount()
+    return found
+  }
+  // All are drawn. Those past the third take no room, so that the app scrolls to them.
+  expect(await texts($)).toMatch(/p0.*Task a.*Task c.*p1.*Task b.*Task d.*p0.*Task e/)
+  expect((await texts($)).match(/p1/g)!.length).toBe(1)
+  expect((await rest()).props.height).toBe(0)
+  // An open menu has to be seen as a whole.
+  await pressOn($, 'later-local_e')
+  expect((await rest()).props.height).toBe(undefined)
+  await pressOn($, 'later-local_e')
+  store.options = { shown: 0 }
+  await pass(22)
+  expect(await rest()).toBeFalsy()
+  expect(await texts($)).toContain('Task e')
+})
+
+test('a scroll in a bar of a chosen height is answered late, as the answer would put the list back', async ($, on) => {
+  const { store, ear } = await setup($, on, { options: { shown: 2 } })
+  const scroll = () => ($ as any).ui.scroll({ component: 'AbovePrompt', requestId: 'above-prompt', offset: 0, by: 2, bodyRows: 15, contentRows: 12, origin: { kind: 'person' } }).catch(() => {})
+  let isAnswered = false
+  const held = scroll().then(() => (isAnswered = true))
+  for (let i = 0; i < 2000 && !ear.rested; i++) await Promise.resolve()
+  expect(ear.rested).toBeTruthy()
+  for (let i = 0; i < 200; i++) await Promise.resolve()
+  expect(isAnswered).toBe(false)
+  ear.rested!()
+  await held
+  // "All" is as high as the engine thinks: nothing to wait for.
+  ear.rested = undefined
+  store.options = { shown: 0 }
+  await scroll()
+  expect(ear.rested).toBe(undefined)
 })

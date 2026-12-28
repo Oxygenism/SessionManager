@@ -140,7 +140,7 @@ export async function dismiss($: EngineInterface, n: Note, how: Exit = 'close', 
   await change($, { choosing: '', notice: { id: '', text: '' } })
   await leave($, [n.id], how)
   const isLater = how === 'later'
-  const entry = { title: n.title, project: n.project, text: n.detail, at: await $.clock.now(), kind: n.kind === 'ask' ? ('ask' as const) : ('done' as const), due }
+  const entry = { title: n.title, project: n.project, text: [n.pause && 'paused', n.detail].filter(Boolean).join(' | '), at: await $.clock.now(), kind: n.kind === 'ask' ? ('ask' as const) : ('done' as const), due }
   await put($, 'later', { [n.id]: isLater ? entry : undefined })
   await change($, { notes: (await values($)).notes.filter(l => l.id !== n.id) })
   await stay($, [n.id])

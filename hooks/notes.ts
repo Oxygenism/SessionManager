@@ -89,20 +89,24 @@ export function holdFor(held: Hold | undefined, usage: Usage | undefined, pauseA
   return { held: { reset: usage.reset, ids }, set: Object.fromEntries(ids.map(id => [id, 'pause'])) }
 }
 
-// Adds those whose time to come back has come. One that is listed anyway has newer news.
+// Adds those whose time to come back has come. One that is listed anyway has newer news, but a paused one never has any:
+// that is left out until its time.
 export function withDue(notes: Note[], later: Later, now: number): Note[] {
-  const due = Object.entries(later).filter(([id, a]) => a.due !== undefined && a.due <= now && !notes.some(n => n.id === id))
+  const isDue = (id: string) => (later[id]?.due ?? Infinity) <= now
+  const due = Object.entries(later).filter(([id]) => isDue(id) && !notes.some(n => n.id === id))
   return sorted([
-    ...notes,
+    ...notes.flatMap(n => (n.pause !== 'paused' || !later[n.id] ? [n] : isDue(n.id) ? [{ ...n, isReminder: true }] : [])),
     ...due.map(([id, a]): Note => ({ id, title: a.title, project: a.project, kind: a.kind ?? 'done', at: a.due!, step: '', body: 'default', detail: a.text, isBackground: false, isCurrent: false, canPause: false, isReminder: true })),
   ])
 }
 
-// The sessions put away for later that were picked up again: a turn or a prompt came after.
-export function pickedUp(later: Later, scan: Scan): string[] {
+// The sessions put away for later that were picked up again: a turn or a prompt came after. Not one that is still paused: the
+// end of the turn that was cut off is written down after it was put away.
+export function pickedUp(later: Later, scan: Scan, pauses: Pauses = {}): string[] {
   const procs = new Map(Object.values(scan.procs).map(p => [p.host, p]))
   return Object.entries(later)
     .filter(([id, { at }]) => {
+      if (pauses[id] === 'paused') return false
       const proc = procs.get(id)
       return (scan.apps[id]?.edge ?? 0) > at || (proc !== undefined && proc.status !== 'idle' && proc.at > at)
     })
@@ -144,7 +148,8 @@ export function procFrom(json: string, mtime: number): Proc {
 }
 
 const RANK: Record<Kind, number> = { ask: 0, done: 1, working: 2, paused: 3 }
-const sorted = (notes: Note[]) => notes.sort((a, b) => RANK[a.kind] - RANK[b.kind] || b.at - a.at)
+const rankOf = (n: Note) => (n.isReminder ? Math.min(RANK[n.kind], RANK.done) : RANK[n.kind])
+const sorted = (notes: Note[]) => notes.sort((a, b) => rankOf(a) - rankOf(b) || b.at - a.at)
 
 export function notesFrom(scan: Scan, cleared: Cleared, turns: Turns, me: string, pauses: Pauses = {}, wait = 0): Note[] {
   const procs = new Map(Object.values(scan.procs).map(p => [p.host, p]))

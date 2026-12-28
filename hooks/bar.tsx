@@ -12,7 +12,7 @@ import { change, values } from './state'
 
 type Ui = Pick<Elements['desktop'], 'Box' | 'Button' | 'Client' | 'Input' | 'Select' | 'Svg' | 'Text'>
 // What every part of the bar is drawn from.
-type Look = { ui: Ui; list: Note[]; hidden: Feature[]; shut: string[]; later: number; columns: number; now: number; choosing: string; told: Notice; undo: Undo; byProject: boolean; menu: Menu }
+type Look = { ui: Ui; list: Note[]; hidden: Feature[]; shut: string[]; later: number; columns: number; now: number; choosing: string; told: Notice; undo: Undo; byProject: boolean; menu: Menu; max: number }
 type Row = { n: Note; kids: Note[]; isKid: boolean }
 type Drawn = ReturnType<typeof h> | false | Drawn[]
 
@@ -64,12 +64,14 @@ const SETTINGS: [string, [Feature, string][]][] = [
 const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text)
 const nameOf = (n: Note, max: number) => cut((n.isCurrent ? '[Current] ' : '') + n.title, max)
 const isClearable = (n: Note) => (n.kind === 'ask' || n.kind === 'done') && !n.exit
+// Removing a paused one would lose it: nothing would ever bring it back.
+const canWait = (n: Note) => isClearable(n) || (n.pause === 'paused' && !n.exit)
 
 // What a session is doing, or how it stands.
 function stateOf(n: Note, { hidden, byProject, now }: Look): string {
   const project = hidden.includes('line') && !byProject && n.project
   const step = [!hidden.includes('step') && n.step, !hidden.includes('progress') && n.progress, n.stuck && `no change for ${n.stuck}`].filter(Boolean).join(' · ')
-  if (n.isReminder) return ['reminder', project].filter(Boolean).join(' · ')
+  if (n.isReminder) return ['reminder', n.pause && 'paused', project].filter(Boolean).join(' · ')
   const working = n.pause ? [n.pause === 'now' ? 'stopping' : 'pausing', step] : n.isBackground ? ['in background', step] : [step || 'working']
   const state = n.kind === 'working' ? working : [{ ask: n.isPermission ? 'needs permission' : 'needs input', done: n.isStopped ? 'stopped' : 'finished', paused: n.pause === 'resume' ? 'resuming' : n.until ? `paused until ${whenOf(n.until, now).replace('today ', '')}` : 'paused' }[n.kind]]
   return [...state, project].filter(Boolean).join(' · ')
@@ -195,11 +197,11 @@ function check({ Box, Button, Svg, Text }: Ui, key: string, label: string, isOn:
 
 function settingsView($: EngineInterface, ui: Ui, hidden: Feature[], options: Options, isRecording: boolean) {
   const { Box, Button, Select, Text } = ui
-  const choice = (key: 'pauseAt' | 'remindAfter', values: number[], unit: string) => (
+  const choice = (key: 'pauseAt' | 'remindAfter' | 'shown', values: number[], unit: string, none = 'Off') => (
     <Select
       key={key}
       value={String(options[key])}
-      options={[...new Set([0, ...values, options[key]])].sort((a, b) => a - b).map(v => ({ value: String(v), label: v === 0 ? 'Off' : `${v}${unit}` }))}
+      options={[...new Set([0, ...values, options[key]])].sort((a, b) => a - b).map(v => ({ value: String(v), label: v === 0 ? none : `${v}${unit}` }))}
       onSelect={v => setOption($, { [key]: Number(v) })}
     />
   )
@@ -224,8 +226,9 @@ function settingsView($: EngineInterface, ui: Ui, hidden: Feature[], options: Op
       </Box>
       <Box flexDirection="column" gap="md">
         <Text dimColor size="footnote">
-          Automatic
+          Behavior
         </Text>
+        {optionRow(ui, 'Sessions shown at once', choice('shown', [2, 3, 4, 5, 6, 8, 10], '', 'All'))}
         {optionRow(ui, 'Pause all near the 5-hour limit', choice('pauseAt', [80, 85, 90, 95], '%'))}
         {optionRow(ui, 'Stuck and waiting reminders', choice('remindAfter', [5, 10, 15, 30, 60], ' min'))}
         {optionRow(ui, 'Shortcut to the next session', isRecording ? (
@@ -309,12 +312,15 @@ function undoLine($: EngineInterface, { Box, Button, Text }: Ui, undo: Undo) {
 }
 
 // Rows under the name of their project. They are sorted, so the project of the first one comes first.
-function perProject<T>({ Box, Text }: Ui, rows: T[], projectOf: (row: T) => string, gap: 0 | 'sm', draw: (some: T[]) => Drawn[]) {
-  return [...new Set(rows.map(projectOf))].map(project => (
+function perProject<T>({ Box, Text }: Ui, rows: T[], projectOf: (row: T) => string, gap: 0 | 'sm', draw: (some: T[]) => Drawn[], above?: string) {
+  // One that goes on where the part above ended needs no name again.
+  return [...new Set(rows.map(projectOf))].sort((a, b) => Number(b === above) - Number(a === above)).map(project => (
     <Box flexDirection="column" gap={gap}>
-      <Text dimColor size="footnote" weight="semibold">
-        {project}
-      </Text>
+      {project !== above && (
+        <Text dimColor size="footnote" weight="semibold">
+          {project}
+        </Text>
+      )}
       {draw(rows.filter(r => projectOf(r) === project))}
     </Box>
   ))
@@ -454,7 +460,10 @@ function menuItems({ list, hidden, menu }: Look, n: Note): { items: Item[]; side
   const none = 'There is no other session in the bar.'
   // shortcut: all of them, without a search field, add one once the list gets longer than the window.
   const others = (verb: string, some: Note[]) => some.map(o => ({ act: `${verb}:${o.id}`, label: o.title, note: cut(o.project || 'No folder', 14) }))
-  if (menu.sub === 'send') return { items, side: others('to', list.filter(o => o !== n)), text: list.length > 1 ? '' : none }
+  if (menu.sub === 'send') {
+    const near = list.filter(o => menu.near?.includes(o.id))
+    return { items, side: others('to', near), text: near.length > 0 ? '' : 'There is no other session of this project in the bar.' }
+  }
   if (menu.sub === 'nest') {
     const groups = treeFrom(list)
     const root = groups.find(g => g.note === n || g.kids.includes(n))?.note
@@ -478,7 +487,20 @@ const underRow = (look: Look, content: Drawn) => (
 )
 
 function menuView($: EngineInterface, look: Look, n: Note) {
-  const { Box, Button, Client, Input } = look.ui
+  const { Box, Button, Client, Input, Text } = look.ui
+  if (look.menu.sub === 'sure' && look.menu.ask)
+    return (
+      <Box flexDirection="column" gap="xs">
+        <Text weight="semibold">{`Send findings to ${look.menu.ask.title}?`}</Text>
+        {n.project === 'No folder' && <Text color="warning">Both sessions have no folder, so check yourself that they are for the same project.</Text>}
+        <Text dimColor>This session gets the prompt below as if you typed it. It then writes the report and sends it without asking you again. Both sessions use tokens.</Text>
+        <Text wrap="wrap">{look.menu.ask.text}</Text>
+        <Box flexDirection="row" alignItems="center" gap={1}>
+          <Button key="menu-yes" label="Send" onPress={e => act($, 'yes', e.surface)} />
+          <Button key="menu-cancel" plain dimColor label="Cancel" onPress={e => act($, 'close', e.surface)} />
+        </Box>
+      </Box>
+    )
   if (look.menu.sub !== 'rename') return <Client key={`menu-${n.id}`} module="./card.tsx" props={{ ...menuItems(look, n), isLeft: look.menu.isLeft === true }} />
   return (
     <Box flexDirection="row" alignItems="center" gap={1}>
@@ -497,7 +519,7 @@ function rowView($: EngineInterface, look: Look, { n, kids, isKid }: Row) {
     kids.length > 0 && foldButton($, look, n, kids),
     chromeButton($, look, n),
     ...control($, look, [n], n.id),
-    isClearable(n) && !hidden.includes('later') && iconButton(ui, `later-${n.id}`, 'Look at it later', CLOCK, () => choose($, n.id)),
+    canWait(n) && !hidden.includes('later') && iconButton(ui, `later-${n.id}`, 'Look at it later', CLOCK, () => choose($, n.id)),
     isClearable(n) && iconButton(ui, `dismiss-${n.id}`, 'Remove', CROSS, () => dismiss($, n)),
   ].filter(Boolean)
   // Those two are wider.
@@ -549,13 +571,19 @@ function rowView($: EngineInterface, look: Look, { n, kids, isKid }: Row) {
 }
 
 function fullBar($: EngineInterface, look: Look, used: string) {
-  const { ui, list, hidden, shut } = look
+  const { ui, list, hidden, shut, max } = look
   const { Box, Text } = ui
   const groups = hidden.includes('tree') ? list.map(note => ({ note, kids: [] as Note[] })) : treeFrom(list)
-  const rowsOf = (some: typeof groups): Row[] =>
-    some.flatMap(({ note, kids }) => [{ n: note, kids, isKid: false }, ...(shut.includes(note.id) ? [] : kids.map(n => ({ n, kids: [], isKid: true })))])
-  const draw = (some: typeof groups) =>
-    rowsOf(some).map(row => [rowView($, look, row), look.menu.id === row.n.id && !hidden.includes('menu') && underRow(look, menuView($, look, row.n)), look.choosing === row.n.id && isClearable(row.n) && underRow(look, chooser($, ui, row.n.id, look.now, look.told, due => dismiss($, row.n, 'later', due)))])
+  const rows = groups.flatMap(({ note, kids }) => [{ n: note, kids, isKid: false, home: note.project }, ...(shut.includes(note.id) ? [] : kids.map(n => ({ n, kids: [], isKid: true, home: note.project })))])
+  const isOpen = (n: Note) => (look.menu.id === n.id && !hidden.includes('menu')) || (look.choosing === n.id && canWait(n))
+  const draw = (some: typeof rows) =>
+    some.map(row => [rowView($, look, row), look.menu.id === row.n.id && !hidden.includes('menu') && underRow(look, menuView($, look, row.n)), look.choosing === row.n.id && canWait(row.n) && underRow(look, chooser($, ui, row.n.id, look.now, look.told, due => dismiss($, row.n, 'later', due)))])
+  const gap = hidden.includes('line') ? 0 : 'sm'
+  const part = (some: typeof rows, above?: string) => (look.byProject ? perProject(ui, some, r => r.home, gap, draw, above) : draw(some))
+  // The most urgent ones on top, whatever their project.
+  const first = rows.slice(0, max || rows.length)
+  const rest = rows.slice(first.length)
+  const isWhole = rest.some(r => isOpen(r.n))
   return (
     <Box flexDirection="column" gap={hidden.includes('line') ? 0 : 'sm'}>
       {/* On top: a long list scrolls, and takes everything under it out of sight. */}
@@ -564,7 +592,17 @@ function fullBar($: EngineInterface, look: Look, used: string) {
         <Box flexGrow={1} />
         {menu($, look, 'Minimize', true, control($, look, list, 'all', ' all'))}
       </Box>
-      {look.byProject ? perProject(ui, groups, g => g.note.project, hidden.includes('line') ? 0 : 'sm', draw) : draw(groups)}
+      {part(first)}
+      {/* The app scrolls the bar once what is in it is higher than the bar. So these take no room and stick out below, and the
+          ones above decide the height. An open menu needs that room. */}
+      {rest.length > 0 && (
+        <Box key="rest" flexDirection="column" height={isWhole ? undefined : 0}>
+          {/* The room the app keeps under the bar does not count for what sticks out. In half lines. */}
+          <Box flexDirection="column" flexShrink={0} gap={gap} paddingBottom={isWhole ? 0 : 1.4}>
+            {part(rest, [...new Set(first.map(r => r.home))].at(-1))}
+          </Box>
+        </Box>
+      )}
     </Box>
   )
 }
@@ -598,7 +636,7 @@ export const bar: Register = on => {
     if (view === 'settings') return settingsView($, ui, off, options, choosing === 'shortcut')
     const now = await $.clock.now()
     if (view === 'later') return laterView($, ui, later, { now, choosing, told: notice, undo, byProject: options.byProject })
-    const look: Look = { now, choosing, told: notice, undo, menu, byProject: options.byProject, ui, list, hidden: isDeaf ? [...off, 'menu'] : off, shut: folded, later: kept, columns: e.props.bodyColumns }
+    const look: Look = { now, choosing, told: notice, undo, menu, max: options.shown, byProject: options.byProject, ui, list, hidden: isDeaf ? [...off, 'menu'] : off, shut: folded, later: kept, columns: e.props.bodyColumns }
     return isOpen && list.length > 0 ? fullBar($, look, off.includes('usage') ? '' : limit) : shortBar($, look)
   })
 }

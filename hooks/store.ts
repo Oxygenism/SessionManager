@@ -163,13 +163,13 @@ async function scan($: EngineInterface, before: number, now: number, tries = 3):
     return tries > 1 ? scan($, before, now, tries - 1) : undefined
   if (isUntidy) await tidy($, next)
 
-  const back = pickedUp(((await $.store.get('later')) as Later | undefined) ?? {}, next)
+  const pauses = ((await $.store.get('paused')) as Pauses | undefined) ?? {}
+  const back = pickedUp(((await $.store.get('later')) as Later | undefined) ?? {}, next, pauses)
   if (back.length > 0) await put($, 'later', Object.fromEntries(back.map(id => [id, undefined])))
 
   const later = ((await $.store.get('later')) as Later | undefined) ?? {}
   const cleared = await clearedOf($)
   const hidden = ((await $.store.get('off')) as Feature[] | undefined) ?? []
-  const pauses = ((await $.store.get('paused')) as Pauses | undefined) ?? {}
   return soundFor(old, next, cleared, hidden, { ...pauses, ...(await stoppedOf($)) }) ?? reminderFor(before, next, later, cleared, hidden, pauses, (await optionsOf($)).remindAfter * MINUTE)
 }
 

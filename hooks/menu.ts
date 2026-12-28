@@ -45,7 +45,21 @@ export async function openMenu($: EngineInterface, id: string): Promise<void> {
 async function openSub($: EngineInterface, menu: Menu, sub: Menu['sub']): Promise<void> {
   if (menu.sub === sub) return change($, { menu: { ...menu, sub: '' } })
   const found = sub === 'open' && !menu.apps ? await Promise.all(APPS.map(([, path]) => $.fs.exists(path))) : []
-  await change($, { menu: { ...menu, sub, apps: menu.apps ?? APPS.filter((_, i) => found[i]) } })
+  const near = sub === 'send' ? await nearOf($, menu.id) : menu.near
+  await change($, { menu: { ...menu, sub, near, apps: menu.apps ?? APPS.filter((_, i) => found[i]) } })
+}
+
+// The other sessions in the same project folder: findings of one project must not end up in another. By the whole path,
+// because two folders can have the same name. A worktree belongs to its project. '' for a session without a folder.
+async function nearOf($: EngineInterface, id: string): Promise<string[]> {
+  const homeOf = async (id: string): Promise<string | undefined> => {
+    const record = await recordOf($, id)
+    const cwd = String(record?.cwd ?? '')
+    return record && (cwd.split('/').pop()!.startsWith('scratch-') ? '' : cwd.replace(/\/\.claude\/worktrees\/.*$/, ''))
+  }
+  const ids = (await values($)).notes.map(n => n.id).filter(o => o !== id)
+  const [home, ...homes] = await Promise.all([id, ...ids].map(homeOf))
+  return ids.filter((_, i) => home !== undefined && homes[i] === home)
 }
 
 // What the app keeps about a session.
@@ -53,11 +67,15 @@ async function recordOf($: EngineInterface, id: string): Promise<any> {
   return parsed(await $.fs.read(`${await appDir($)}/${id}.json`).catch(() => ''))
 }
 
-// Says something in the row of a session for a moment.
+// Says something in the row of a session for a moment. The button that led to it does not wait for that.
 async function say($: EngineInterface, id: string, text: string): Promise<void> {
   await change($, { notice: { id, text } })
-  await $.clock.sleep(4000)
-  if ((await values($)).notice.text === text) await change($, { notice: NONE })
+  void $.clock
+    .sleep(4000)
+    .then(async () => {
+      if ((await values($)).notice.text === text) await change($, { notice: NONE })
+    })
+    .catch(() => {})
 }
 
 // Has the app do something with a session, and tells whether it did. What it refuses is said in the row.
@@ -112,16 +130,18 @@ async function nest($: EngineInterface, id: string, parent: string): Promise<voi
   await draw($)
 }
 
-// Has a session tell another one what it found.
-async function sendFindings($: EngineInterface, n: Note, to: Note): Promise<void> {
+// What a session is asked, to tell another one what it found.
+const askFor = (to: Note) =>
+  `Send your findings to the session "${to.title.replace(/["\s]+/g, ' ')}" (${to.id}) with SendMessage, so that it can go on without reading this conversation: what you did and in which folder and branch, each finding with where it is and how you know, what you did not check, and what is still open. Say that it is a report, not a task, and what I have not decided yet. Use what you already know, and start no new work for this. Then tell me in a line what you sent.`
+
+// Asks a session that, once the person has read it and said yes.
+async function sendFindings($: EngineInterface, n: Note, { title, text }: { title: string; text: string }): Promise<void> {
   await change($, { menu: NO_MENU })
-  if (n.pause) return say($, n.id, 'This session is paused. Resume it first.')
-  const text = `Send your findings to the session "${to.title.replace(/["\s]+/g, ' ')}" (${to.id}) with SendMessage, so that it can go on without reading this conversation: what you did and in which folder and branch, each finding with where it is and how you know, what you did not check, and what is still open. Say that it is a report, not a task, and what I have not decided yet. Use what you already know, and start no new work for this. Then tell me in a line what you sent.`
   const isAsked =
     (await request($, n.id, text)) ||
     // Not loaded: the app wakes it for a message.
     (await run($, n.id, 'ccd_session_mgmt', 'send_message', { session_id: n.id, message: `The user chose "Send findings to" for this session in the session manager. The request is: ${text}` }))
-  if (isAsked) await say($, n.id, `Asked to send its findings to ${to.title}`)
+  if (isAsked) await say($, n.id, `Asked to send its findings to ${title}`)
 }
 
 // The app deletes nothing for a mod: only when Claude asks, and the person then says yes on the app's own card.
@@ -146,8 +166,13 @@ export async function act($: EngineInterface, what: string, surface: RenderSurfa
   if (verb === 'fork') return fork($, n)
   if (verb === 'write') return askDelete($, n)
   if (verb === 'under') return nest($, n.id, notes.some(o => o.id === rest) ? rest : '')
-  const to = notes.find(o => verb === 'to' && o.id === rest && o !== n)
-  if (to) return sendFindings($, n, to)
+  if (n.pause && (verb === 'to' || verb === 'yes')) {
+    await change($, { menu: NO_MENU })
+    return say($, n.id, 'This session is paused. Resume it first.')
+  }
+  if (verb === 'yes' && menu.sub === 'sure' && menu.ask) return sendFindings($, n, menu.ask)
+  const to = notes.find(o => verb === 'to' && o.id === rest && menu.near?.includes(o.id))
+  if (to) return change($, { menu: { ...menu, sub: 'sure', ask: { title: to.title, text: askFor(to) } } })
   const app = menu.apps?.find(([label]) => verb === 'app' && label === rest)
   if (app) return openFolder($, n.id, app[1])
 }
