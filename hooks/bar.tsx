@@ -308,10 +308,46 @@ function undoLine($: EngineInterface, { Box, Button, Text }: Ui, undo: Undo) {
   )
 }
 
-function laterView($: EngineInterface, ui: Ui, kept: Later, { now, choosing, told, undo }: Pick<Look, 'now' | 'choosing' | 'told' | 'undo'>) {
+// Rows under the name of their project. They are sorted, so the project of the first one comes first.
+function perProject<T>({ Box, Text }: Ui, rows: T[], projectOf: (row: T) => string, gap: 0 | 'sm', draw: (some: T[]) => Drawn[]) {
+  return [...new Set(rows.map(projectOf))].map(project => (
+    <Box flexDirection="column" gap={gap}>
+      <Text dimColor size="footnote" weight="semibold">
+        {project}
+      </Text>
+      {draw(rows.filter(r => projectOf(r) === project))}
+    </Box>
+  ))
+}
+
+function laterView($: EngineInterface, ui: Ui, kept: Later, { now, choosing, told, undo, byProject }: Pick<Look, 'now' | 'choosing' | 'told' | 'undo' | 'byProject'>) {
   const { Box, Button, Text } = ui
   const entries = Object.entries(kept).sort(([, a], [, b]) => (a.due ?? Infinity) - (b.due ?? Infinity) || b.at - a.at)
   const day = (at: number) => new Date(at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
+  const projectOf = ([, a]: (typeof entries)[number]) => a.project || 'No folder'
+  const draw = (some: typeof entries) =>
+    some.map(([id, a]) => [
+      wideRow(
+        ui,
+        `pick-${id}`,
+        a.title,
+        () => pick($, id),
+        <Box flexDirection="row" width="100%">
+          <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
+            <Text wrap="truncate-end">{a.title}</Text>
+            <Text dimColor size="footnote" wrap="truncate-end">
+              {told.id === id && choosing !== id ? told.text : [a.due ? `Reminder ${whenOf(a.due, now)}` : day(a.at), !byProject && a.project, a.text].filter(Boolean).join(' | ')}
+            </Text>
+          </Box>
+          <Box width={2 * TOOL} flexShrink={0} />
+        </Box>,
+        [
+          iconButton(ui, `choose-${id}`, a.due ? 'Change the reminder' : 'Set a reminder', a.due ? CLOCK_DOT : CLOCK, () => choose($, id)),
+          iconButton(ui, `forget-${id}`, 'Remove from this list', CROSS, () => forget($, id)),
+        ],
+      ),
+      choosing === id && chooser($, ui, id, now, told, due => remind($, id, due)),
+    ])
   // The first to come back on top, and then the last that was put away.
   return (
     <Box flexDirection="column" gap="sm">
@@ -322,28 +358,7 @@ function laterView($: EngineInterface, ui: Ui, kept: Later, { now, choosing, tol
         <Button key="later-done" plain label="Done" onPress={() => show($, '')} />
       </Box>
       {entries.length === 0 && <Text dimColor>Nothing to look at later</Text>}
-      {entries.map(([id, a]) => [
-        wideRow(
-          ui,
-          `pick-${id}`,
-          a.title,
-          () => pick($, id),
-          <Box flexDirection="row" width="100%">
-            <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
-              <Text wrap="truncate-end">{a.title}</Text>
-              <Text dimColor size="footnote" wrap="truncate-end">
-                {told.id === id && choosing !== id ? told.text : [a.due ? `Reminder ${whenOf(a.due, now)}` : day(a.at), a.project, a.text].filter(Boolean).join(' | ')}
-              </Text>
-            </Box>
-            <Box width={2 * TOOL} flexShrink={0} />
-          </Box>,
-          [
-            iconButton(ui, `choose-${id}`, a.due ? 'Change the reminder' : 'Set a reminder', a.due ? CLOCK_DOT : CLOCK, () => choose($, id)),
-            iconButton(ui, `forget-${id}`, 'Remove from this list', CROSS, () => forget($, id)),
-          ],
-        ),
-        choosing === id && chooser($, ui, id, now, told, due => remind($, id, due)),
-      ])}
+      {byProject ? perProject(ui, entries, projectOf, 'sm', draw) : draw(entries)}
     </Box>
   )
 }
@@ -407,8 +422,9 @@ function shortBar($: EngineInterface, look: Look) {
 // Over the button of a row, which stays for the keyboard. It covers the button's own highlight, so it brings one.
 function pressLayer({ ui: { Box, Client }, menu }: Look, id: string) {
   return (
-    <Box key={`over-${id}`} position="absolute" top={0} bottom={0} left={0} right={0} hover={{ backgroundColor: '#8080801a' }}>
-      <Client key={`press-${id}`} module="./press.tsx" props={{ id, isOpen: menu.id === id }} width="100%" height="100%" />
+    <Box key={`over-${id}`} position="absolute" top={0} bottom={0} left={0} right={0} overflow="hidden" hover={{ backgroundColor: '#8080801a' }}>
+      {/* Higher than any row, and cut off by the Box: with "100%" the app makes it one line high, and nothing hears a click under that. */}
+      <Client key={`press-${id}`} module="./press.tsx" props={{ id, isOpen: menu.id === id }} width="100%" height={3} />
     </Box>
   )
 }
@@ -425,6 +441,7 @@ function menuItems({ list, hidden, menu }: Look, n: Note): { items: Item[]; side
     { act: 'copy', label: 'Copy session ID' },
     !hidden.includes('tree') && sub('nest', 'Nest under'),
     { act: 'fork', label: 'Fork' },
+    sub('send', 'Send findings to'),
     line,
     { act: 'archive', label: 'Archive' },
     // Not from within: the app would have to end this one first.
@@ -434,14 +451,17 @@ function menuItems({ list, hidden, menu }: Look, n: Note): { items: Item[]; side
     const split = n.isCurrent ? [] : [{ act: 'split', label: 'Split view' }, line]
     return { items, side: [...split, ...(menu.apps ?? []).map(([label]) => ({ act: `app:${label}`, label }))], text: '' }
   }
+  const none = 'There is no other session in the bar.'
+  // shortcut: all of them, without a search field, add one once the list gets longer than the window.
+  const others = (verb: string, some: Note[]) => some.map(o => ({ act: `${verb}:${o.id}`, label: o.title, note: cut(o.project || 'No folder', 14) }))
+  if (menu.sub === 'send') return { items, side: others('to', list.filter(o => o !== n)), text: list.length > 1 ? '' : none }
   if (menu.sub === 'nest') {
-    // shortcut: all of them, without a search field, add one once the list gets longer than the window.
     const groups = treeFrom(list)
     const root = groups.find(g => g.note === n || g.kids.includes(n))?.note
     const own = root !== n ? [{ act: 'under:', label: 'On its own' }, line] : []
     // Only sessions at the top: one can then never end up under itself.
-    const side = [...own, ...groups.filter(g => g.note !== root).map(({ note: o }) => ({ act: `under:${o.id}`, label: o.title, note: cut(o.project || 'No folder', 14) }))]
-    return { items, side, text: side.length > 0 ? '' : 'There is no other session in the bar.' }
+    const side = [...own, ...others('under', groups.filter(g => g.note !== root).map(g => g.note))]
+    return { items, side, text: side.length > 0 ? '' : none }
   }
   if (menu.sub === 'delete') return { items, side: [{ act: 'write', label: 'Write the request', isDanger: true }], text: 'Only Claude can ask the app to delete a session. This puts that request in your message box. Send it, and the app asks you to confirm.' }
   return { items, side: [], text: '' }
@@ -534,8 +554,6 @@ function fullBar($: EngineInterface, look: Look, used: string) {
   const groups = hidden.includes('tree') ? list.map(note => ({ note, kids: [] as Note[] })) : treeFrom(list)
   const rowsOf = (some: typeof groups): Row[] =>
     some.flatMap(({ note, kids }) => [{ n: note, kids, isKid: false }, ...(shut.includes(note.id) ? [] : kids.map(n => ({ n, kids: [], isKid: true })))])
-  // The list is sorted, so the project with the most urgent session comes first.
-  const projects = look.byProject ? [...new Set(groups.map(g => g.note.project))] : []
   const draw = (some: typeof groups) =>
     rowsOf(some).map(row => [rowView($, look, row), look.menu.id === row.n.id && !hidden.includes('menu') && underRow(look, menuView($, look, row.n)), look.choosing === row.n.id && isClearable(row.n) && underRow(look, chooser($, ui, row.n.id, look.now, look.told, due => dismiss($, row.n, 'later', due)))])
   return (
@@ -546,15 +564,7 @@ function fullBar($: EngineInterface, look: Look, used: string) {
         <Box flexGrow={1} />
         {menu($, look, 'Minimize', true, control($, look, list, 'all', ' all'))}
       </Box>
-      {!look.byProject && draw(groups)}
-      {projects.map(project => (
-        <Box flexDirection="column" gap={hidden.includes('line') ? 0 : 'sm'}>
-          <Text dimColor size="footnote" weight="semibold">
-            {project}
-          </Text>
-          {draw(groups.filter(g => g.note.project === project))}
-        </Box>
-      ))}
+      {look.byProject ? perProject(ui, groups, g => g.note.project, hidden.includes('line') ? 0 : 'sm', draw) : draw(groups)}
     </Box>
   )
 }
@@ -587,7 +597,7 @@ export const bar: Register = on => {
     const ui = $.ui.resolve(e as typeof e & { surface: 'desktop' })
     if (view === 'settings') return settingsView($, ui, off, options, choosing === 'shortcut')
     const now = await $.clock.now()
-    if (view === 'later') return laterView($, ui, later, { now, choosing, told: notice, undo })
+    if (view === 'later') return laterView($, ui, later, { now, choosing, told: notice, undo, byProject: options.byProject })
     const look: Look = { now, choosing, told: notice, undo, menu, byProject: options.byProject, ui, list, hidden: isDeaf ? [...off, 'menu'] : off, shut: folded, later: kept, columns: e.props.bodyColumns }
     return isOpen && list.length > 0 ? fullBar($, look, off.includes('usage') ? '' : limit) : shortBar($, look)
   })

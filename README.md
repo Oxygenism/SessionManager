@@ -129,7 +129,7 @@ Right-click a session in the expanded bar, or hold Ctrl and click:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/menu-dark.svg">
-  <img src="docs/images/menu-light.svg" width="100%" alt="The menu under a session: Open in, Rename, Copy session ID, Nest under, Fork, Archive and Delete. Nest under is open and lists the other sessions">
+  <img src="docs/images/menu-light.svg" width="100%" alt="The menu under a session: Open in, Rename, Copy session ID, Nest under, Fork, Send findings to, Archive and Delete. Nest under is open and lists the other sessions">
 </picture>
 
 | Item | What happens |
@@ -139,6 +139,7 @@ Right-click a session in the expanded bar, or hold Ctrl and click:
 | **Copy session ID** | Copies the ID of the conversation |
 | **Nest under** | Puts the session under another one, or on its own again. Only in the bar: the sidebar keeps its own order. Not there when "Group linked sessions" is off |
 | **Fork** | Copies the conversation and opens the copy as a new session, named "… (fork)". Both work in the same folder |
+| **Send findings to** | Asks this session to send another one in the bar a report: what it did, what it found and how it knows, what it did not check, and what is still open. It gets that as a prompt from you, so it costs a turn. A working session does it after its turn, others usually within 10 seconds. Not for a paused session |
 | **Archive** | The same as in the sidebar, so it can clean up the session's worktree |
 | **Delete** | Puts a request in your message box. Nothing is deleted until you send it and confirm in the app. Not there for the session you are in |
 
@@ -177,7 +178,7 @@ The cog opens them. They apply to all sessions.
 | Project and summary | The second line of each row | on |
 | Usage | The share of the 5-hour limit | on |
 | Group linked sessions | Puts sessions under the one that started them | on |
-| Group by project | Lists the sessions per project | off |
+| Group by project | Lists the sessions per project, the Later list too | off |
 | Chrome button, Pause and resume, Later | Shows those buttons | on |
 | Right-click menu | Without it, a right-click does nothing | on |
 | Animations | Without them, dots and robots stand still. "Reduce motion" in macOS does the same. Six moving robots take about 5% of one processor core | on |
@@ -195,7 +196,7 @@ Everything stays on your Mac. The mod makes no network connections of its own an
 - the app's own session records in `~/Library/Application Support/Claude/claude-code-sessions`: title, folder, times, and the summary the app makes after each turn
 - `~/.claude/sessions/<pid>.json`, for whether a session is busy. It never reads the `.key` files next to those
 
-**Fork** is the only thing that touches a conversation: it copies the file in `~/.claude/projects` and leaves the original as it is.
+**Fork** is the only thing that touches a conversation file: it copies the one in `~/.claude/projects` and leaves the original as it is. For **Send findings to**, the mod only passes on the request. Claude writes the report and sends it to the other session.
 
 <details>
 <summary><b>It runs these macOS programs</b></summary>
@@ -220,6 +221,7 @@ Everything stays on your Mac. The mod makes no network connections of its own an
 - A session reports what it does itself, so its steps and its pause button appear from its first turn after installing.
 - A command that never ends, such as a dev server, keeps its session "in background".
 - A long command looks the same as one that hangs. The hourglass can't tell them apart.
+- The bar shows the same in every session: with the Later list or the settings open, they stay open when you go to another one.
 - A notification goes away by itself when the session works again, when you archive it, and after a week.
 
 ## Development

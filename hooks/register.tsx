@@ -6,7 +6,7 @@ import { jump } from './actions'
 import { CHROME, PLAN_TOOL, activityFrom, planAfter, progressOf, tabFrom } from './notes'
 import type { Activity, Plan } from './notes'
 import { keyOf, waitForKey } from './options'
-import { LISTEN, PERIOD, TICK, begin, draw, follow, halt, hasNoJob, keepArchived, look, markStopped, optionsOf, pauseOf, publish, release, report, spend } from './store'
+import { LISTEN, PERIOD, TICK, begin, draw, follow, halt, hasNoJob, keepArchived, look, markStopped, optionsOf, pauseOf, publish, release, report, requestFor, spend } from './store'
 import type { Sound } from './store'
 
 // How long after its last action in Chrome a session still counts as using it.
@@ -213,6 +213,9 @@ export const register: Register = (on, options) => {
             isResuming = true
             void $.prompt.submit({ text: RESUME, asUser: true }).catch(() => (isResuming = false))
           }
+          const asked = await requestFor($, me)
+          // It waits for a turn that runs.
+          if (asked) void $.prompt.submit({ text: asked, asUser: true }).catch(() => {})
           if (isChrome && running.length === 0 && (await $.clock.now()) - chromeAt > CHROME_REST) isChrome = false
           const isOver = turnId === undefined && running.length === 0
           if (!isOver) idle = 0

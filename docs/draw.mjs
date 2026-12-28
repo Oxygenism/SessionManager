@@ -133,9 +133,9 @@ for (const [theme, { back, edge, ink, dim, card, red }] of Object.entries(THEMES
   const picked = ROWS.find(r => r.title.includes('pirate'))
   save(
     `menu-${theme}`,
-    frame(width, 298, 'The right-click menu of a made-up session, with Nest under open', [
+    frame(width, 326, 'The right-click menu of a made-up session, with Nest under open', [
       inset(picked.mark, 14, 14, 34, 26) + text(58, 24, picked.title, { fill: ink }) + text(width / 2 + 10, 24, picked.state, { fill: dim }) + text(58, 41, picked.line, { fill: dim, size: 12 }) + tools(picked.tools, width - 12, 27),
-      list(58, 54, 210, [['Open in', '›'], ['Rename'], [''], ['Copy session ID'], ['Nest under', '›', { isOn: true }], ['Fork'], [''], ['Archive'], ['Delete', '›', { fill: red }]]),
+      list(58, 54, 210, [['Open in', '›'], ['Rename'], [''], ['Copy session ID'], ['Nest under', '›', { isOn: true }], ['Fork'], ['Send findings to', '›'], [''], ['Archive'], ['Delete', '›', { fill: red }]]),
       list(276, 54, 340, ROWS.filter(r => !r.isKid && r !== picked).map(r => [r.title, r.line.split(' | ')[0]])),
     ].join('\n')),
   )

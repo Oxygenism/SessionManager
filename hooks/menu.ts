@@ -2,7 +2,7 @@ import type { EngineInterface, RenderSurface } from 'claude-code'
 
 import type { Menu, Note } from '../types'
 import { change, values } from './state'
-import { appDir, draw, put, retitle } from './store'
+import { appDir, draw, put, request, retitle } from './store'
 
 const NONE = { id: '', text: '' }
 export const NO_MENU: Menu = { id: '', sub: '' }
@@ -112,6 +112,18 @@ async function nest($: EngineInterface, id: string, parent: string): Promise<voi
   await draw($)
 }
 
+// Has a session tell another one what it found.
+async function sendFindings($: EngineInterface, n: Note, to: Note): Promise<void> {
+  await change($, { menu: NO_MENU })
+  if (n.pause) return say($, n.id, 'This session is paused. Resume it first.')
+  const text = `Send your findings to the session "${to.title.replace(/["\s]+/g, ' ')}" (${to.id}) with SendMessage, so that it can go on without reading this conversation: what you did and in which folder and branch, each finding with where it is and how you know, what you did not check, and what is still open. Say that it is a report, not a task, and what I have not decided yet. Use what you already know, and start no new work for this. Then tell me in a line what you sent.`
+  const isAsked =
+    (await request($, n.id, text)) ||
+    // Not loaded: the app wakes it for a message.
+    (await run($, n.id, 'ccd_session_mgmt', 'send_message', { session_id: n.id, message: `The user chose "Send findings to" for this session in the session manager. The request is: ${text}` }))
+  if (isAsked) await say($, n.id, `Asked to send its findings to ${to.title}`)
+}
+
 // The app deletes nothing for a mod: only when Claude asks, and the person then says yes on the app's own card.
 async function askDelete($: EngineInterface, n: Note): Promise<void> {
   await change($, { menu: NO_MENU })
@@ -127,13 +139,15 @@ export async function act($: EngineInterface, what: string, surface: RenderSurfa
   if (!n || what === 'close') return change($, { menu: NO_MENU })
   if (what === 'left') return change($, { menu: { ...menu, isLeft: true } })
   const [verb, rest] = [what.split(':')[0], what.slice(what.indexOf(':') + 1)]
-  if (verb === 'open' || verb === 'nest' || verb === 'rename' || verb === 'delete') return openSub($, menu, verb)
+  if (verb === 'open' || verb === 'nest' || verb === 'send' || verb === 'rename' || verb === 'delete') return openSub($, menu, verb)
   if (verb === 'split') return void (await run($, n.id, 'ccd_window', 'open_session_in', { session_id: n.id, target: 'split' }))
   if (verb === 'archive') return void (await run($, n.id, 'ccd_session_mgmt', 'archive_session', { session_id: n.id, reason: 'Archived from the notification bar' }))
   if (verb === 'copy') return copyId($, n.id, surface)
   if (verb === 'fork') return fork($, n)
   if (verb === 'write') return askDelete($, n)
   if (verb === 'under') return nest($, n.id, notes.some(o => o.id === rest) ? rest : '')
+  const to = notes.find(o => verb === 'to' && o.id === rest && o !== n)
+  if (to) return sendFindings($, n, to)
   const app = menu.apps?.find(([label]) => verb === 'app' && label === rest)
   if (app) return openFolder($, n.id, app[1])
 }

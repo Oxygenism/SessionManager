@@ -63,10 +63,11 @@ async function readChanged<T extends { mtime: number }>(
   return found
 }
 
-type Entry = number | string | Later[string]
+type Request = { text: string; at: number }
+type Entry = number | string | Later[string] | Request
 
 // Adds entries to a shared list; one that is undefined is taken out.
-export async function put($: EngineInterface, key: 'dismissed' | 'paused' | 'later' | 'nested' | 'stopped', entries: Record<string, Entry | undefined>): Promise<void> {
+export async function put($: EngineInterface, key: 'dismissed' | 'paused' | 'later' | 'nested' | 'stopped' | 'requests', entries: Record<string, Entry | undefined>): Promise<void> {
   for (let i = 0; i < 5; i++) {
     const { value, version } = await $.store.get(key, { isVersioned: true })
     const all = Object.entries({ ...(value as Record<string, Entry> | undefined), ...entries }).filter(([, v]) => v !== undefined)
@@ -130,7 +131,7 @@ async function tidy($: EngineInterface, found: Scan): Promise<void> {
     const isOld = ['scan', 'cleared', 'background', 'seen'].includes(key) || key.startsWith('step:')
     if (isOld || (key.startsWith('turn:') && !hosts.has(key.slice(5)))) await $.store.delete(key)
   }
-  for (const key of ['dismissed', 'nested', 'stopped'] as const) {
+  for (const key of ['dismissed', 'nested', 'stopped', 'requests'] as const) {
     const gone = Object.keys(((await $.store.get(key)) as Record<string, Entry> | undefined) ?? {}).filter(id => !found.apps[id])
     if (gone.length > 0) await put($, key, Object.fromEntries(gone.map(id => [id, undefined])))
   }
@@ -196,6 +197,24 @@ export async function letGo($: EngineInterface, ids: string[]): Promise<void> {
 }
 
 // Until when the news of a session was dealt with: removed, or put away for later.
+// Leaves something for another session to do. Its own mod gives it that as a prompt of the person: a message from this
+// session would only be one from another Claude. False if it is not loaded, so that nobody would pick it up.
+export async function request($: EngineInterface, id: string, text: string): Promise<boolean> {
+  const found = (await $.store.get('records')) as Scan | undefined
+  if (!Object.values(found?.procs ?? {}).some(p => p.host === id)) return false
+  await put($, 'requests', { [id]: { text, at: await $.clock.now() } })
+  await $.process.run(['/usr/bin/notifyutil', '-p', SIGNAL]).catch(() => {})
+  return true
+}
+
+// Takes what was left for this session, once. Nobody expects an old one any more.
+export async function requestFor($: EngineInterface, me: string): Promise<string | undefined> {
+  const left = ((await $.store.get('requests')) as Record<string, Request> | undefined)?.[me]
+  if (!left) return undefined
+  await put($, 'requests', { [me]: undefined })
+  return (await $.clock.now()) - left.at < 10 * MINUTE ? left.text : undefined
+}
+
 async function stoppedOf($: EngineInterface): Promise<Record<string, number>> {
   return ((await $.store.get('stopped')) as Record<string, number> | undefined) ?? {}
 }
@@ -248,6 +267,7 @@ export async function draw($: EngineInterface, tries = 3): Promise<void> {
   const board: Board = {
     at: (value as Board | undefined)?.at ?? 0,
     isOpen: (await $.store.get('isOpen')) === true,
+    view: ((await $.store.get('view')) as Board['view'] | undefined) ?? '',
     off,
     folded: ((await $.store.get('folded')) as string[] | undefined) ?? [],
     later: Object.fromEntries(later.filter(([, a]) => a.due === undefined || a.due > now)),
@@ -344,7 +364,7 @@ export async function follow($: EngineInterface, isNew: boolean): Promise<Sound>
 async function claim($: EngineInterface, rest: number, tries = 3): Promise<Sound> {
   const now = await $.clock.now()
   const { value, version } = await $.store.get('board', { isVersioned: true })
-  const held = (value as Board | undefined) ?? { at: 0, isOpen: false, off: [], folded: [], later: {}, limit: '', options: OPTIONS, notes: [] }
+  const held = (value as Board | undefined) ?? { at: 0, isOpen: false, view: '', off: [], folded: [], later: {}, limit: '', options: OPTIONS, notes: [] }
   if (now - held.at < rest) return undefined
   if (!(await $.store.set('board', { ...held, at: now }, { ifVersion: version })).isSet) return tries > 1 ? claim($, rest, tries - 1) : undefined
   const sound = await scan($, held.at, now)

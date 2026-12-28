@@ -21,10 +21,10 @@ export type Options = { pauseAt: number; remindAfter: number; shortcut: string; 
 export type Undo = { id: string; title: string; dismissed?: number; later?: Later[string] }
 // All that a bar shows, worked out by one session for the others. `at` is when one last scanned.
 // The open right-click menu: of which session, and which part of it.
-export type Menu = { id: string; sub: '' | 'open' | 'nest' | 'rename' | 'delete'; apps?: [string, string][]; isLeft?: boolean }
+export type Menu = { id: string; sub: '' | 'open' | 'nest' | 'send' | 'rename' | 'delete'; apps?: [string, string][]; isLeft?: boolean }
 // A line of that menu, or one that only divides, without a label.
 export type Item = { act: string; label: string; note?: string; isDanger?: boolean; isOn?: boolean }
-export type Board = { at: number; isOpen: boolean; off: Feature[]; folded: string[]; later: Later; limit: string; options: Options; notes: Note[] }
+export type Board = { at: number; isOpen: boolean; view: '' | 'settings' | 'later'; off: Feature[]; folded: string[]; later: Later; limit: string; options: Options; notes: Note[] }
 
 declare module 'claude-code' {
   interface PluginState {

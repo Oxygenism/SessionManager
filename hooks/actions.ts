@@ -40,6 +40,9 @@ export async function showTab($: EngineInterface, tab: string | undefined): Prom
 export async function show($: EngineInterface, wanted: '' | 'settings' | 'later'): Promise<void> {
   stopRecording()
   await change($, { view: wanted, menu: NO_MENU, choosing: '', notice: { id: '', text: '' } })
+  // For all sessions, so that the bar looks the same in the one the person goes to.
+  await $.store.set('view', wanted)
+  await draw($)
 }
 
 export async function toggle($: EngineInterface): Promise<void> {

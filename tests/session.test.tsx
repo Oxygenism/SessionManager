@@ -207,8 +207,8 @@ test('one session scans, the others read the board, and nothing is written while
     store.board = { ...store.board, at: (later += 10_000) + 20_000 }
     await pass(10)
   }
-  // The board and whether it is paused.
-  expect(count.reads).toBe(8)
+  // The board, whether it is paused, and whether something is asked of it.
+  expect(count.reads).toBe(12)
 })
 
 test('two sessions that write at once both get through', async ($, on) => {
@@ -627,7 +627,9 @@ test('the shortcut opens the next session that needs the person, and follows the
 test('sessions are listed per project, and the settings are kept', async ($, on) => {
   const ask = (title: string, cwd: string, at: number) => JSON.stringify({ title, cwd, standingAsk: { at } })
   const files = { [`${APPS}/local_a.json`]: ask('A', '/garden', NOW - 5), [`${APPS}/local_b.json`]: ask('B', '/kitchen', NOW - 6), [`${APPS}/local_c.json`]: ask('C', '/garden', NOW - 7) }
-  const { store, pass } = await setup($, on, { isOpen: true }, {}, files)
+  const kept = (title: string, project: string, due?: number) => ({ title, project, text: '', at: NOW, due })
+  const later = { local_x: kept('X', 'garden'), local_y: kept('Y', '', NOW + 86_400_000), local_z: kept('Z', 'garden', NOW + 172_800_000) }
+  const { store, pass } = await setup($, on, { isOpen: true, later }, {}, files)
   await pass(2)
   await pressOn($, 'settings')
   await pressOn($, 'show-byProject')
@@ -638,6 +640,11 @@ test('sessions are listed per project, and the settings are kept', async ($, on)
   await pressOn($, 'settings-done')
   expect(store.options).toEqual({ pauseAt: 90, remindAfter: 0, shortcut: 'ctrl+option+n', byProject: true })
   expect(await texts($)).toMatch(/garden \/ A \/ .*C \/ .*kitchen \/ B/)
+  expect((await texts($)).match(/garden/g)?.length).toBe(1)
+
+  // The list for later too, with the first reminder on top.
+  await pressOn($, 'later-view')
+  expect(await texts($)).toMatch(/No folder \/ Y \/ .*garden \/ Z \/ .*X \//)
   expect((await texts($)).match(/garden/g)?.length).toBe(1)
 })
 
@@ -673,6 +680,8 @@ test('a right-click opens the menu of a session, and the app does what is picked
     const bar = await mountOn($)
     const row = await bar.find({ type: 'Client', key })
     expect(row).toBeTruthy()
+    // As text it would be one line high, and the second line of the row would hear nothing.
+    if (key.startsWith('press-')) expect((row as any).props.height).toBeGreaterThan(2)
     await bar.resize({ in: key, columns: 80, rows: 2 } as never)
     for (const e of events) await bar.pointer({ in: key, x: 1, y: 0, ...e } as never)
     await bar.unmount()
@@ -680,11 +689,20 @@ test('a right-click opens the menu of a session, and the app does what is picked
   const down = (button: string, more = {}) => ({ type: 'down', button, ...more })
   const up = (button: string, more = {}) => ({ type: 'up', button, ...more })
 
-  // The left button opens it, unless it is let go somewhere else.
-  await point('press-local_a', down('left'), up('left', { x: -3 }))
+  // The left button opens it as soon as it goes down, and a double click does that once.
+  await point('press-local_a', down('middle'), up('middle'))
   expect(did.filter(d => d.includes('/usr/bin/open'))).toEqual([])
-  await point('press-local_a', down('left'), up('left'))
-  expect(did.at(-1)).toBe('/usr/bin/open claude://claude.ai/epitaxy/local_a')
+  await point('press-local_a', down('left'))
+  await point('press-local_b', down('left'), up('left'), down('left'), up('left'))
+  expect(did.filter(d => d.includes('/usr/bin/open'))).toEqual(['/usr/bin/open claude://claude.ai/epitaxy/local_a', '/usr/bin/open claude://claude.ai/epitaxy/local_b'])
+  // The row lights up at once, and not for ever.
+  const lit = await mountOn($)
+  const isLit = async () => JSON.stringify(await lit.find({ in: 'press-local_a', type: 'Box' } as never) ?? '').includes('#8080802b')
+  await lit.pointer({ in: 'press-local_a', x: 1, y: 0, ...down('left') } as never)
+  expect(await isLit()).toBe(true)
+  await lit.advance(1000)
+  expect(await isLit()).toBe(false)
+  await lit.unmount()
 
   await point('press-local_a', down('right'), up('right'))
   for (const label of ['Open in', 'Rename', 'Copy session ID', 'Nest under', 'Fork', 'Archive', 'Delete']) expect(await texts($)).toContain(label)
@@ -768,6 +786,13 @@ test('a right-click opens the menu of a session, and the app does what is picked
   await pressOn($, 'menu-fork')
   expect(await texts($)).toContain('The conversation of this session was not found')
 
+  // Not loaded, a session is asked through the app. A loaded one gets it from its own mod.
+  await point('press-local_a', down('right'))
+  await pressOn($, 'menu-send')
+  await pressOn($, 'menu-to:local_b')
+  expect(calls.pop()).toMatch(/^send_message .*"session_id":"local_a".*Garden.*local_b/)
+  expect(await texts($)).toContain('Asked to send its findings to Garden')
+
   // Deleting is only written down, never over something that was typed.
   await point('press-local_a', down('right'))
   await pressOn($, 'menu-delete')
@@ -837,4 +862,49 @@ test('a turn that the person stops shows as stopped, until the next one', async 
   await end('t2', false, 50_000)
   expect(await texts($)).toContain('finished')
   expect(store.stopped).toEqual({})
+})
+
+test('a session is asked for its findings as by the person, once, and not when it is paused', async ($, on) => {
+  const files = {
+    [`${APPS}/local_me.json`]: JSON.stringify({ title: 'Mine', standingAsk: { at: NOW - 5 } }),
+    [`${APPS}/local_b.json`]: JSON.stringify({ title: 'Garden', standingAsk: { at: NOW - 6 } }),
+    '/h/.claude/sessions/1.json': JSON.stringify({ hostSessionId: 'local_me', status: 'idle' }),
+  }
+  const { did, pass, store } = await setup($, on, { isOpen: true }, ME, files)
+  await pass(2)
+  const send = async () => {
+    const bar = await mountOn($)
+    await bar.pointer({ in: 'press-local_me', type: 'down', button: 'right', x: 1, y: 0 } as never)
+    await bar.unmount()
+    await pressOn($, 'menu-send')
+    await pressOn($, 'menu-to:local_b')
+  }
+  const prompts = () => did.filter(d => d.startsWith('prompt')).length
+  await send()
+  await pass(30)
+  expect(prompts()).toBe(1)
+  expect(store.requests).toEqual({})
+  // One that was left long ago is dropped.
+  store.requests = { local_me: { text: 'Send it', at: NOW - 3_600_000 } }
+  await pass(12)
+  expect([prompts(), store.requests]).toEqual([1, {}])
+  store.paused = { local_me: 'paused' }
+  await pass(12)
+  await send()
+  await pass(12)
+  expect(prompts()).toBe(1)
+})
+
+test('all sessions show the same view', async ($, on) => {
+  const later = { local_x: { title: 'X', project: 'garden', text: '', at: NOW } }
+  const files = { [`${APPS}/local_a.json`]: JSON.stringify({ title: 'Asks', cwd: '/garden', standingAsk: { at: NOW - 5 } }) }
+  const { store, pass } = await setup($, on, { isOpen: true, later }, {}, files)
+  await pass(2)
+  await pressOn($, 'later-view')
+  expect(store.board.view).toBe('later')
+  // Another session went back to the list.
+  store.view = ''
+  store.board = { ...store.board, view: '', at: NOW + 30_000 }
+  await pass(11)
+  expect(await texts($)).toContain('Asks')
 })
