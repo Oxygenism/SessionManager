@@ -100,22 +100,27 @@ for (const [theme, { back, edge, ink, dim }] of Object.entries(THEMES)) {
   const frame = (width, height, label, body) =>
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" font-family="${FONT}" role="img" aria-label="${label}">
     <rect x=".5" y=".5" width="${width - 1}" height="${height - 1}" rx="12" fill="${back}" stroke="${edge}"/>${body}</svg>`
-  const width = 880, row = 46, top = 50
-  save(
-    `bar-${theme}`,
-    frame(width, top + ROWS.length * row + 10, 'The expanded bar with eight made-up sessions', [
-      text(18, 30, `${ROWS.length} sessions · 42% of 5 h limit used`, { fill: dim, size: 13.5 }),
-      text(width - 214, 30, 'Compact', { fill: dim, size: 13.5, anchor: 'end' }),
-      text(width - 128, 30, 'Minimize', { fill: dim, size: 13.5, anchor: 'end' }),
-      tools([PAUSE, CLOCK_DOT, COG], width - 12, 25),
-      ...ROWS.map((r, i) => {
-        const y = top + i * row
-        // One that was started from another session stands under it, one mark further in.
-        const x = r.isKid ? 40 : 0
-        return inset(r.mark, 14 + x, y + 8, 34, 26) + text(58 + x, y + 18, r.title, { fill: ink }) + text(width / 2 + 10, y + 18, r.state, { fill: dim }) + text(58 + x, y + 35, r.line, { fill: dim, size: 12 }) + tools(r.tools, width - 12, y + 21)
-      }),
-    ].join('\n')),
-  )
+  const width = 880, top = 50
+  // Compact has no second line: smaller marks, and the project goes behind the state.
+  for (const isCompact of [false, true]) {
+    const row = isCompact ? 29 : 46, [w, h] = isCompact ? [26, 20] : [34, 26]
+    save(
+      `bar-${isCompact ? 'compact-' : ''}${theme}`,
+      frame(width, top + ROWS.length * row + 10, `The ${isCompact ? 'compact' : 'expanded'} bar with eight made-up sessions`, [
+        text(18, 30, `${ROWS.length} sessions · 42% of 5 h limit used`, { fill: dim, size: 13.5 }),
+        text(width - 214, 30, isCompact ? 'Full' : 'Compact', { fill: dim, size: 13.5, anchor: 'end' }),
+        text(width - 128, 30, 'Minimize', { fill: dim, size: 13.5, anchor: 'end' }),
+        tools([PAUSE, CLOCK_DOT, COG], width - 12, 25),
+        ...ROWS.map((r, i) => {
+          const y = top + i * row
+          // One that was started from another session stands under it, one mark further in.
+          const x = 14 + (r.isKid ? w + 6 : 0)
+          const state = isCompact ? `${r.state} · ${r.line.split(' | ')[0]}` : r.state
+          return inset(r.mark, x, y + (isCompact ? 3 : 8), w, h) + text(x + w + 10, y + 18, r.title, { fill: ink }) + text(width / 2 + 10, y + 18, state, { fill: dim }) + (isCompact ? '' : text(x + w + 10, y + 35, r.line, { fill: dim, size: 12 })) + tools(r.tools, width - 12, y + (isCompact ? 13 : 21))
+        }),
+      ].join('\n')),
+    )
+  }
   save(
     `bar-small-${theme}`,
     frame(width, 48, 'The collapsed bar with three made-up sessions', [

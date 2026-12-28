@@ -15,7 +15,14 @@
 
 Sessions that were started from another one sit under it, and the arrow folds them away. `[Current]` is the one you are in.
 
-Too big? **Minimize** the bar to one line:
+Too big? **Compact** leaves one line per session, and **Full** brings the second one back:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/bar-compact-dark.svg">
+  <img src="docs/images/bar-compact-light.svg" width="100%" alt="The same eight sessions with one line each">
+</picture>
+
+Still too big? **Minimize** the bar to a single line:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/bar-small-dark.svg">
@@ -113,8 +120,6 @@ Click a row to open that session. The rest sits at the end of the row, or on the
 | <img src="docs/images/icon-chrome.svg" width="22" alt=""> | **Show in Chrome** | Brings the tab this session works in to the front |
 | <img src="docs/images/icon-fold.svg" width="22" alt=""> | **Fold** | Hides the sessions that were started from this one. They are indented under it |
 | <img src="docs/images/icon-settings.svg" width="22" alt=""> | **Settings** | See [below](#settings) |
-
-**Compact** leaves one line per session, and **Full** brings the second line back.
 
 ### Jump to whoever needs you
 
