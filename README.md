@@ -185,7 +185,7 @@ The cog opens them. They apply to all sessions.
 | Right-click menu | Without it, a right-click does nothing | on |
 | Animations | Without them, dots and robots stand still. "Reduce motion" in macOS does the same. Six moving robots take about 5% of one processor core | on |
 | Sound | Plays when a session finishes, needs input or comes back | on |
-| Sessions shown at once | With a number, from 2 to 10, the bar is as high as that many sessions, and you scroll for the rest. The most urgent ones are on top, whatever their project | All |
+| Sessions shown at once | With a number, from 2 to 10, the bar is as high as that many sessions, and you scroll for the rest. The most urgent ones are on top, whatever their project. The app also has its own limit, of about 15 lines or half the window, so a small screen can show fewer | All |
 | Pause all near the 5-hour limit | Pauses at 80, 85, 90 or 95% | off |
 | Stuck and waiting reminders | The hourglass, and a second sound for a question that waits | 10 min |
 | Shortcut to the next session | See [above](#jump-to-whoever-needs-you) | Ctrl+Option+N |
