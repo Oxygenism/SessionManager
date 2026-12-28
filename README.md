@@ -218,6 +218,7 @@ Everything stays on your Mac. The mod makes no network connections of its own an
 ## Good to know
 
 - The bar only shows in the desktop app. In a terminal session the mod does nothing.
+- It works together with [Busy Clawd](https://github.com/samyin999/busy-clawd), a fan-made mod by samyin999: a small Clawd who acts out what Claude is doing. He stands on top of the bar, and moves along when you open or minimize it. To add him: `claude plugin install busy-clawd --marketplace samyin999/busy-clawd`
 - A session reports what it does itself, so its steps and its pause button appear from its first turn after installing.
 - A command that never ends, such as a dev server, keeps its session "in background".
 - A long command looks the same as one that hangs. The hourglass can't tell them apart.
