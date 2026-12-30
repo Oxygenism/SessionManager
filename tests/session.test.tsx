@@ -79,11 +79,11 @@ const setup = async ($: any, on: any, store: Record<string, any> = {}, env: Reco
   mock.env(on, { HOME: '/h', CLAUDE_CODE_HOST_SESSION_ID: 'me', CLAUDE_CODE_ACCOUNT_UUID: 'a', CLAUDE_CODE_ORGANIZATION_UUID: 'o', ...env })
   on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
   on('session.usage', () => ({ value: {} }) as never)
-  on('fs.list', (_: any, e: any) => ({
-    value: Object.keys(files)
-      .filter(f => f.startsWith(`${e.path}/`))
-      .map(f => ({ name: f.slice(e.path.length + 1), kind: 'file', size: 1, mtimeMs: times[f] ?? NOW, isLink: false })),
-  }))
+  on('fs.list', (_: any, e: any) => {
+    const inside = Object.keys(files).filter(f => f.startsWith(`${e.path}/`))
+    const names = [...new Set(inside.map(f => f.slice(e.path.length + 1).split('/')[0]!))]
+    return { value: names.map(name => ({ name, kind: `${e.path}/${name}` in files ? 'file' : 'dir', size: 1, mtimeMs: times[`${e.path}/${name}`] ?? NOW, isLink: false })) } as never
+  })
   on('fs.read', (_: any, e: any) => ({ value: files[e.path] ?? '' }))
   on('fs.exists', (_: any, e: any) => ({ value: e.path in files }))
   on('process.run', async (_: any, e: any) => {
@@ -1009,4 +1009,13 @@ test('a scroll in a bar of a chosen height is answered late, as the answer would
   store.options = { shown: 0 }
   await scroll()
   expect(ear.rested).toBe(undefined)
+})
+
+test('tidying up leaves what belongs to another account alone, and still drops what is gone', async ($, on) => {
+  const OTHER = APPS.replace(/a\/o$/, 'b/p')
+  const store: Record<string, any> = {}
+  for (const key of ['dismissed', 'stopped', 'nested', 'paused', 'requests']) store[key] = { local_other: 1, local_gone: 1 }
+  const { pass } = await setup($, on, store, {}, { [`${OTHER}/local_other.json`]: '{}' })
+  await pass(11)
+  for (const key of ['dismissed', 'stopped', 'nested', 'paused', 'requests']) expect([key, Object.keys(store[key])]).toEqual([key, ['local_other']])
 })

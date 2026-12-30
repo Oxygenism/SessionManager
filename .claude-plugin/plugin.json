@@ -1,6 +1,6 @@
 {
   "name": "session-notifications",
-  "version": "0.23.5",
+  "version": "0.23.7",
   "description": "Bar above the prompt with every Claude desktop session that is working, finished or needs input",
   "author": { "name": "Oxygenism" },
   "homepage": "https://github.com/Oxygenism/SessionManager",

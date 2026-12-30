@@ -131,14 +131,24 @@ async function tidy($: EngineInterface, found: Scan): Promise<void> {
     const isOld = ['scan', 'cleared', 'background', 'seen'].includes(key) || key.startsWith('step:')
     if (isOld || (key.startsWith('turn:') && !hosts.has(key.slice(5)))) await $.store.delete(key)
   }
-  for (const key of ['dismissed', 'nested', 'stopped', 'requests'] as const) {
-    const gone = Object.keys(((await $.store.get(key)) as Record<string, Entry> | undefined) ?? {}).filter(id => !found.apps[id])
+  // Every account shares this store. One folder that can't be read, and nothing is known to be gone.
+  const kept = await recorded($).catch(() => undefined)
+  if (!kept) return
+  for (const key of ['dismissed', 'nested', 'stopped', 'requests', 'paused'] as const) {
+    const gone = Object.keys(((await $.store.get(key)) as Record<string, Entry> | undefined) ?? {}).filter(id => !kept.has(id))
     if (gone.length > 0) await put($, key, Object.fromEntries(gone.map(id => [id, undefined])))
   }
-  // Paused for weeks, a session is not among the ones found, but still paused.
-  const dir = await appDir($)
-  for (const id of Object.keys(((await $.store.get('paused')) as Pauses | undefined) ?? {}))
-    if (!(await $.fs.exists(`${dir}/${id}.json`))) await put($, 'paused', { [id]: undefined })
+}
+
+// The sessions the app has a record of, in whichever account and organization.
+async function recorded($: EngineInterface): Promise<Set<string>> {
+  let dirs = [(await appDir($)).split('/').slice(0, -2).join('/')]
+  for (let i = 0; i < 2; i++) {
+    const inside = await Promise.all(dirs.map(async dir => (await $.fs.list(dir)).filter(f => f.kind === 'dir').map(f => `${dir}/${f.name}`)))
+    dirs = inside.flat()
+  }
+  const files = (await Promise.all(dirs.map(dir => $.fs.list(dir)))).flat()
+  return new Set(files.map(f => f.name.replace(/\.json$/, '')))
 }
 
 // Reads what the app and the running sessions say. Resolves to the sound to play for what is new since `before`.

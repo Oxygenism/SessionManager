@@ -174,7 +174,7 @@ export const register: Register = (on, options) => {
 
   // The engine takes the bar to be 15 lines high, always. In a lower one it finds nothing to scroll, and the app puts the list
   // back at the top as soon as it hears so. Until then the list stays where the person left it, so the answer waits. The app
-  // asks one at a time: a session has at most one of these commands.
+  // gives up on an answer after a minute or two and asks again at the next scroll: a session can have several of these commands.
   // shortcut: left alone for ten minutes, the list goes back to the top. Until the engine knows how high a bar really is.
   on('ui.scroll', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.origin.kind === 'person' && (await optionsOf($)).shown > 0) await $.process.run(['sleep', String(HOLD)], { timeoutMs: (HOLD + 5) * 1000 }).catch(() => {})
