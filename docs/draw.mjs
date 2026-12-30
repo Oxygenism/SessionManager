@@ -39,6 +39,10 @@ for (const [name, svg] of Object.entries({ later: icons.CLOCK, reminder: icons.C
 const text = (x, y, words, { fill, size = 14, weight = 400, anchor = 'start' }) =>
   `<text x="${x}" y="${y}" fill="${fill}" font-size="${size}" font-weight="${weight}" text-anchor="${anchor}">${words.replaceAll('&', '&amp;').replaceAll('<', '&lt;')}</text>`
 
+// The line around a session nobody opened yet. Its own drawing styles every rect there is, and has no size.
+const ring = (isLast, x, y, width, height) =>
+  inset(icons.circle('#808080', isLast, false).replace('<style>rect{', '<style>.all,.run{').replace('<svg ', '<svg width="1" height="1" '), x, y, width, height)
+
 // The title, in blocks like the robots.
 const LETTERS = {
   a: ['', '', '.###.', '....#', '.####', '#...#', '.####'],
@@ -73,11 +77,11 @@ const pixels = (word, x, y, size, fill) =>
 const THEMES = { light: { back: '#ffffff', edge: '#dedcd4', ink: '#1f1e1c', dim: '#73716a', card: '#f5f4ee', red: '#b3261e' }, dark: { back: '#262624', edge: '#42413d', ink: '#f3f1ea', dim: '#a3a199', card: '#30302d', red: '#f2857b' } }
 const { CLOCK, CLOCK_DOT, COG, CROSS, DOWN, PAUSE, PLAY, CHROME_LOGO, LINK } = icons
 const ROWS = [
-  { mark: alive('wave'), title: 'Teach the toaster to sing', state: 'needs permission', line: 'toaster-choir | permission prompt | ~4% of 5 h limit', tools: [CLOCK, CROSS] },
+  { alert: 'last', mark: alive('wave'), title: 'Teach the toaster to sing', state: 'needs permission', line: 'toaster-choir | permission prompt | ~4% of 5 h limit', tools: [CLOCK, CROSS] },
   { mark: alive('juggle'), title: 'Pick a name for the dragon', state: 'needs input', line: 'dragon-cave | Is it allowed to breathe fire indoors? | ~2% of 5 h limit', tools: [DOWN, CLOCK, CROSS] },
   { isKid: true, mark: alive('coffee'), title: 'Buy a bigger fire extinguisher', state: 'finished', line: 'dragon-cave | Ordered two, to be sure | ~3% of 5 h limit', tools: [CLOCK, CROSS] },
   { isKid: true, mark: MARKS.write, title: "[Current] Fireproof the dragon's bed", state: 'Writing bed-plan.md · 3 of 4', line: 'dragon-cave | 6 min | Choosing a blanket that does not burn | ~5% of 5 h limit', tools: [PAUSE] },
-  { mark: alive('party'), title: 'Count all the jellybeans', state: 'finished', line: 'snack-lab | Counted 4,213 of them. One is missing, and it was tasty | ~6% of 5 h limit', tools: [CLOCK, CROSS] },
+  { alert: 'older', mark: alive('party'), title: 'Count all the jellybeans', state: 'finished', line: 'snack-lab | Counted 4,213 of them. One is missing, and it was tasty | ~6% of 5 h limit', tools: [CLOCK, CROSS] },
   { mark: MARKS.search, title: 'Find the pirate treasure', state: 'Searching the web · 2 of 5', line: 'pirate-ship | 3 min | Following the dotted line | ~9% of 5 h limit', tools: ['chrome', PAUSE] },
   { mark: alive('tap'), title: 'Boil the perfect egg', state: 'Running a command · no change for 12 min', line: 'egg-timer | 14 min | Waiting for the water | ~1% of 5 h limit', tools: [PAUSE] },
   { mark: alive('zen'), title: 'Knit a scarf for a giraffe', state: 'paused', line: 'long-scarf | Row 212 of 900 is done | ~8% of 5 h limit', tools: [PLAY] },
@@ -114,7 +118,7 @@ for (const [theme, { back, edge, ink, dim, card, red }] of Object.entries(THEMES
           // One that was started from another session stands under it, one mark further in.
           const x = 14 + (r.isKid ? w + 6 : 0)
           const state = isCompact ? `${r.state} · ${r.line.split(' | ')[0]}` : r.state
-          return inset(r.mark, x, y + (isCompact ? 3 : 8), w, h) + text(x + w + 10, y + 18, r.title, { fill: ink }) + text(width / 2 + 10, y + 18, state, { fill: dim }) + (isCompact ? '' : text(x + w + 10, y + 35, r.line, { fill: dim, size: 12 })) + tools(r.tools, width - 12, y + (isCompact ? 13 : 21))
+          return (r.alert ? ring(r.alert === 'last', 6, y - 1, width - 12, row - (isCompact ? 1 : 2)) : '') + inset(r.mark, x, y + (isCompact ? 3 : 8), w, h) + text(x + w + 10, y + 18, r.title, { fill: ink }) + text(width / 2 + 10, y + 18, state, { fill: dim }) + (isCompact ? '' : text(x + w + 10, y + 35, r.line, { fill: dim, size: 12 })) + tools(r.tools, width - 12, y + (isCompact ? 13 : 21))
         }),
       ].join('\n')),
     )
@@ -133,16 +137,16 @@ for (const [theme, { back, edge, ink, dim, card, red }] of Object.entries(THEMES
   const picked = ROWS.find(r => r.title.includes('pirate'))
   save(
     `menu-${theme}`,
-    frame(width, 326, 'The right-click menu of a made-up session, with Nest under open', [
+    frame(width, 354, 'The right-click menu of a made-up session, with Nest under open', [
       inset(picked.mark, 14, 14, 34, 26) + text(58, 24, picked.title, { fill: ink }) + text(width / 2 + 10, 24, picked.state, { fill: dim }) + text(58, 41, picked.line, { fill: dim, size: 12 }) + tools(picked.tools, width - 12, 27),
-      list(58, 54, 210, [['Open in', '›'], ['Rename'], [''], ['Copy session ID'], ['Nest under', '›', { isOn: true }], ['Fork'], ['Send findings to', '›'], [''], ['Archive'], ['Delete', '›', { fill: red }]]),
+      list(58, 54, 210, [['Open in', '›'], ['Move to folder', '›'], ['Rename'], [''], ['Copy session ID'], ['Nest under', '›', { isOn: true }], ['Fork'], ['Send findings to', '›'], [''], ['Archive'], ['Delete', '›', { fill: red }]]),
       list(276, 54, 340, ROWS.filter(r => !r.isKid && r !== picked).map(r => [r.title, r.line.split(' | ')[0]])),
     ].join('\n')),
   )
   save(
     `bar-small-${theme}`,
     frame(width, 48, 'The collapsed bar with three made-up sessions', [
-      ...ROWS.filter(r => !r.isKid).slice(0, 3).map((r, i) => inset(r.mark, 14 + i * 226, 11, 34, 26) + text(54 + i * 226, 29, r.title, { fill: ink })),
+      ...ROWS.filter(r => !r.isKid).slice(0, 3).map((r, i) => (r.alert ? ring(r.alert === 'last', 8 + i * 226, 5, 222, 38) : '') + inset(r.mark, 14 + i * 226, 11, 34, 26) + text(54 + i * 226, 29, r.title, { fill: ink })),
       text(width - 88, 29, `+${ROWS.length - 3} more`, { fill: dim, size: 13.5, anchor: 'end' }),
       tools([CLOCK_DOT, COG], width - 12, 24),
     ].join('\n')),

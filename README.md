@@ -14,10 +14,12 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/bar-dark.svg">
-  <img src="docs/images/bar-light.svg" width="100%" alt="The expanded bar with eight sessions. Two of them are indented under the session that started them">
+  <img src="docs/images/bar-light.svg" width="100%" alt="The expanded bar with eight sessions. Two of them are indented under the session that started them, and a line circles two that nobody opened yet">
 </picture>
 
-Sessions that were started from another one sit under it, and the arrow folds them away. `[Current]` is the one you are in.
+Sessions that were started from another one sit under it, and the arrow folds them away. `[Current]` is the one you are in. A line circles each session that finished or needs you, until you open it.
+
+The pictures show the bar as it is after installing. There is [more you can switch on](#settings), such as a color per project.
 
 Too big? **Compact** leaves one line per session, and **Full** brings the second one back:
 
@@ -133,13 +135,13 @@ Right-click a session in the expanded bar, or hold Ctrl and click:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/menu-dark.svg">
-  <img src="docs/images/menu-light.svg" width="100%" alt="The menu under a session: Open in, Rename, Copy session ID, Nest under, Fork, Send findings to, Archive and Delete. Nest under is open and lists the other sessions">
+  <img src="docs/images/menu-light.svg" width="100%" alt="The menu under a session: Open in, Move to folder, Rename, Copy session ID, Nest under, Fork, Send findings to, Archive and Delete. Nest under is open and lists the other sessions">
 </picture>
 
 | Item | What happens |
 | --- | --- |
 | **Open in** | Opens the session in split view, or its folder in Finder, Terminal, iTerm2, VS Code, Cursor or PhpStorm, as far as you have them |
-| **Move to folder** | Gives the session another project folder: one that other sessions worked in this week, or one you pick. The app moves it when a reply in that session ends, so an idle one moves after its next reply. Not for a session in a worktree |
+| **Move to folder** | Gives the session another project folder. The app moves it when a reply in that session ends, so an idle one moves after its next reply. Not for a session in a worktree |
 | **Rename** | Changes the title, in the app too |
 | **Copy session ID** | Copies the ID of the conversation |
 | **Nest under** | Puts the session under another one, or on its own again. Only in the bar: the sidebar keeps its own order. Not there when "Group linked sessions" is off |
@@ -176,31 +178,38 @@ The top line shows how much of your plan's 5-hour limit is used, and each row ab
 
 ## Settings
 
-The cog opens them. They apply to all sessions.
+You don't have to set anything. The cog opens the settings, and they apply to all sessions. This is on from the start:
 
-| Setting | What it does | At first |
-| --- | --- | --- |
-| Needs input, Finished, Working | Lists sessions in that state, with their sound | on |
-| Current action, Task progress | What a session does, and how far it is, such as "2 of 5" | on |
-| Project and summary | The second line of each row | on |
-| Usage | The share of the 5-hour limit | on |
-| Group linked sessions | Puts sessions under the one that started them | on |
-| Group by project | Lists the sessions per project, the Later list too. The project with the most urgent session comes first, and in a project the newest session does. Click a project's name to start a new chat there | off |
-| Chrome button, Pause and resume, Later | Shows those buttons | on |
-| Select several | A box in each row that you can remove. Tick some and remove them at once, with one **Undo** for all of them | off |
-| New chat buttons | A row at the bottom with a button for each project folder of the last week, and one for no folder, to start a new chat there. The folder of the session you are in comes first. The row scrolls sideways. You set its order on the Projects page of the settings: drag the folders to where you want them, or to Ignored | off |
-| Right-click menu | Without it, a right-click does nothing | on |
-| Ignored | On the Projects page: a folder you drag there gets no new chat button and no color. Its sessions stay in the bar | none |
-| Keep sessions in the order below | On the Projects page: the sessions follow your order of the projects, also when one lower down needs your input. Ignored ones come last | off |
-| Headers, colors and new chats by | Whether those are project folders, or the environments you saved in the app. With environments, a session gets the name of the environment of its folder, and only the environments have a new chat button. If two are for the same folder, the bar shows one of them, and a new chat gets the one you used last | Folder |
-| Mark new alerts | On the Colors page: marks each session that finished, asked or came back, until you open it. The session on screen is marked too, until you press its row, reply or go to another session. **Circling line** goes round its row, in the color of its project, or in gray if that has none. **Pulse** is a light behind its row that slowly goes up and down, orange for needs input and green for finished. The last alert is the brightest and moves the fastest. With animations off, nothing moves | Circling line |
-| Color by folder | On the Colors page: a color for each project folder, on the headers, the background of the sessions and the new chat buttons. You switch each of those three on or off, and pick a color per folder from a list or as hex. A folder without one gets a color by itself | off |
-| Animations | Without them, dots and robots stand still. "Reduce motion" in macOS does the same. Six moving robots take about 5% of one processor core | on |
-| Sound | Plays when a session finishes, needs input or comes back | on |
-| Sessions shown at once | With a number, from 2 to 10, the bar is as high as that many sessions, and you scroll for the rest. The most urgent ones are on top. Grouped by project, the project with the most urgent session comes first. The app also has its own limit, of about 15 lines or half the window, so a small screen can show fewer | All |
-| Pause all near the 5-hour limit | Pauses at 80, 85, 90 or 95% | off |
-| Stuck and waiting reminders | The hourglass, and a second sound for a question that waits | 10 min |
-| Shortcut to the next session | See [above](#jump-to-whoever-needs-you) | Ctrl+Option+N |
+| Setting | What it does |
+| --- | --- |
+| Needs input, Finished, Working | Lists sessions in that state, with their sound |
+| Current action, Task progress | What a session does, and how far it is, such as "2 of 5" |
+| Project and summary | The second line of each row |
+| Usage | The share of the 5-hour limit |
+| Group linked sessions | Puts sessions under the one that started them |
+| Chrome button, Pause and resume, Later | Shows those buttons |
+| Right-click menu | Without it, a right-click does nothing |
+| Mark new alerts | The line around a session that finished, asked or came back. The last one is the brightest. It goes away when you open the session. For the one you are in, click its row, reply or go to another session. On the Colors page |
+| Animations | Without them, dots and robots stand still. "Reduce motion" in macOS does the same. Six moving robots take about 5% of one processor core |
+| Sound | Plays when a session finishes, needs input or comes back |
+| Stuck and waiting reminders | After 10 minutes: the hourglass, and a second sound for a question that waits |
+| Shortcut to the next session | Ctrl+Option+N, see [above](#jump-to-whoever-needs-you) |
+
+<details>
+<summary><b>More you can switch on</b></summary>
+
+| Setting | What it does |
+| --- | --- |
+| Group by project | Lists the sessions per project, the Later list too. Click a project's name to start a new chat there |
+| Color by folder | A color for each project, by itself or one you pick. On the Colors page |
+| Pulse | A soft light behind the row instead of the circling line, under "Mark new alerts". Orange for needs input, green for finished |
+| New chat buttons | A row at the bottom with a button for each project of the last week, to start a chat there |
+| Order of the projects | Drag them on the Projects page, for the new chat buttons and, if you want, the sessions too. Under **Ignored**, a project gets no button and no color. You can also use the environments you saved in the app instead of folders |
+| Select several | A box in each row, to remove more than one at once |
+| Sessions shown at once | A bar as high as 2 to 10 sessions, and you scroll for the rest. A small screen can show fewer. The list can go back to the top a few minutes after you scroll |
+| Pause all near the 5-hour limit | Pauses at 80, 85, 90 or 95%, see [above](#dont-run-into-the-5-hour-limit) |
+
+</details>
 
 ## What it reads and runs
 
@@ -210,7 +219,7 @@ Everything stays on your Mac. The mod makes no network connections of its own an
 
 - the app's own session records in `~/Library/Application Support/Claude/claude-code-sessions`: title, folder, times, and the summary the app makes after each turn
 - `~/.claude/sessions/<pid>.json`, for whether a session is busy. It never reads the `.key` files next to those
-- the names and folders of the environments you saved in the app, which the app itself gives it
+- only if you use environments instead of folders: their names and folders, which the app itself gives it
 
 **Fork** is the only thing that touches a conversation file: it copies the one in `~/.claude/projects` and leaves the original as it is. For **Send findings to**, the mod only passes on the prompt you approved. Claude writes the report and sends it to the other session.
 
@@ -241,7 +250,6 @@ Everything stays on your Mac. The mod makes no network connections of its own an
 - A command that never ends, such as a dev server, keeps its session "in background".
 - A long command looks the same as one that hangs. The hourglass can't tell them apart.
 - The bar shows the same in every session: with the Later list or the settings open, they stay open when you go to another one.
-- With a number at "Sessions shown at once", the list can go back to the top a few minutes after you scroll.
 - A notification goes away by itself when the session works again, when you archive it, and after a week.
 
 ## Development
