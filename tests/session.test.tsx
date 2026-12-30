@@ -1,3 +1,4 @@
+import { colorsOf } from '../hooks/colors'
 import { expect, mock, test } from 'claude-code/testing'
 
 const NOW = 1_800_000_000_000
@@ -25,6 +26,14 @@ const setup = async ($: any, on: any, store: Record<string, any> = {}, env: Reco
       })
       ear.read = undefined
       if (text) yield { stream: 'stdout', text }
+      return { value: { code: 0, signal: null } }
+    }
+    // The wait of a scroll.
+    if (e.argv[0] === 'sleep') {
+      await new Promise<void>(done => {
+        ear.rested = done
+        next.signal.addEventListener('abort', () => done(), { once: true })
+      })
       return { value: { code: 0, signal: null } }
     }
     const isKey = e.argv[0].endsWith('osascript')
@@ -87,7 +96,6 @@ const setup = async ($: any, on: any, store: Record<string, any> = {}, env: Reco
   on('fs.read', (_: any, e: any) => ({ value: files[e.path] ?? '' }))
   on('fs.exists', (_: any, e: any) => ({ value: e.path in files }))
   on('process.run', async (_: any, e: any) => {
-    if (e.argv[0] === 'sleep') await new Promise<void>(done => (ear.rested = done))
     if (e.argv[0].endsWith('notifyutil')) ear.told++
     else if (!/p(grep|kill)$/.test(e.argv[0])) did.push(e.argv.join(' '))
     return { value: { exitCode: e.argv[0].endsWith('pgrep') ? 1 : 0, stdout: says[e.argv[0].split('/').at(-1)] ?? '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
@@ -639,7 +647,7 @@ test('sessions are listed per project, and the settings are kept', async ($, on)
   await bar.select({ key: 'remindAfter', value: '0' })
   await bar.unmount()
   await pressOn($, 'settings-done')
-  expect(store.options).toEqual({ pauseAt: 90, remindAfter: 0, shortcut: 'ctrl+option+n', shown: 0, byProject: true })
+  expect(store.options).toEqual({ pauseAt: 90, remindAfter: 0, shortcut: 'ctrl+option+n', shown: 0, byProject: true, select: false, newChat: false, folderOrder: [], ignored: [], keepOrder: false, alert: 'circle', sortBy: 'folder', colorBy: false, colorHeader: true, colorRows: true, colorPills: true, folderColors: {} })
   expect(await texts($)).toMatch(/garden \/ A \/ .*C \/ .*kitchen \/ B/)
   expect((await texts($)).match(/garden/g)?.length).toBe(1)
 
@@ -751,9 +759,9 @@ test('a right-click opens the menu of a session, and the app does what is picked
   // The mouse picks what it is on: the third line under the first divider is Fork, the divider itself is nothing.
   const click = (y: number, x = 3) => [{ ...down('left'), x, y, fine: { x, y } }, { ...up('left'), x, y, fine: { x, y } }]
   await point('press-local_a', down('right'))
-  await point('menu-local_a', ...click(3.3))
+  await point('menu-local_a', ...click(4.7))
   expect(await texts($)).toContain('Fork')
-  await point('menu-local_a', ...click(4))
+  await point('menu-local_a', ...click(5.4))
   expect(copied.length).toBe(2)
   await point('press-local_a', down('right'))
   await point('menu-local_a', ...click(1))
@@ -980,13 +988,17 @@ test('the bar is as high as the number of sessions chosen, and the rest scrolls,
     return found
   }
   // All are drawn. Those past the third take no room, so that the app scrolls to them.
-  expect(await texts($)).toMatch(/p0.*Task a.*Task c.*p1.*Task b.*Task d.*p0.*Task e/)
-  expect((await texts($)).match(/p1/g)!.length).toBe(1)
+  // Each project is named once, also when it goes on past the third.
+  expect(await texts($)).toMatch(/p0.*Task a.*Task c.*Task e.*p1.*Task b.*Task d/)
+  expect((await texts($)).match(/p[01]/g)).toEqual(['p0', 'p1'])
+  store.options = { shown: 2, byProject: true }
+  await pass(22)
+  expect((await texts($)).match(/p[01]/g)).toEqual(['p0', 'p1'])
   expect((await rest()).props.height).toBe(0)
   // An open menu has to be seen as a whole.
-  await pressOn($, 'later-local_e')
+  await pressOn($, 'later-local_d')
   expect((await rest()).props.height).toBe(undefined)
-  await pressOn($, 'later-local_e')
+  await pressOn($, 'later-local_d')
   store.options = { shown: 0 }
   await pass(22)
   expect(await rest()).toBeFalsy()
@@ -994,7 +1006,7 @@ test('the bar is as high as the number of sessions chosen, and the rest scrolls,
 })
 
 test('a scroll in a bar of a chosen height is answered late, as the answer would put the list back', async ($, on) => {
-  const { store, ear } = await setup($, on, { options: { shown: 2 } })
+  const { store, ear, pass } = await setup($, on, { options: { shown: 2 } }, {}, { [`${APPS}/local_a.json`]: JSON.stringify({ title: 'A', cwd: '/x', standingAsk: { at: NOW } }) })
   const scroll = () => ($ as any).ui.scroll({ component: 'AbovePrompt', requestId: 'above-prompt', offset: 0, by: 2, bodyRows: 15, contentRows: 12, origin: { kind: 'person' } }).catch(() => {})
   let isAnswered = false
   const held = scroll().then(() => (isAnswered = true))
@@ -1004,6 +1016,30 @@ test('a scroll in a bar of a chosen height is answered late, as the answer would
   expect(isAnswered).toBe(false)
   ear.rested!()
   await held
+  // A reply that ends leaves it, unless the session is about to move: it has to be at rest for that.
+  isAnswered = false
+  ear.rested = undefined
+  const other = scroll().then(() => (isAnswered = true))
+  for (let i = 0; i < 2000 && !ear.rested; i++) await Promise.resolve()
+  await start($, 't1')
+  await end($, 't1')
+  for (let i = 0; i < 200; i++) await Promise.resolve()
+  expect(isAnswered).toBe(false)
+  await start($, 't2')
+  await $.tool.call({ tool: 'mcp__ccd_directory__change_directory', input: { path: '/x' } } as never).catch(() => {})
+  await end($, 't2')
+  await other
+  // Nor in the settings: those are as high as what is in them. One that waits is answered then, or it holds up those that follow.
+  ear.rested = undefined
+  await pass(2)
+  const last = scroll()
+  for (let i = 0; i < 2000 && !ear.rested; i++) await Promise.resolve()
+  await pressOn($, 'settings')
+  await last
+  ear.rested = undefined
+  await scroll()
+  expect(ear.rested).toBe(undefined)
+  await pressOn($, 'settings-done')
   // "All" is as high as the engine thinks: nothing to wait for.
   ear.rested = undefined
   store.options = { shown: 0 }
@@ -1018,4 +1054,336 @@ test('tidying up leaves what belongs to another account alone, and still drops w
   const { pass } = await setup($, on, store, {}, { [`${OTHER}/local_other.json`]: '{}' })
   await pass(11)
   for (const key of ['dismissed', 'stopped', 'nested', 'paused', 'requests']) expect([key, Object.keys(store[key])]).toEqual([key, ['local_other']])
+})
+
+test('a session moves to a folder that others work in, or to one that is picked, and another one does that itself', async ($, on) => {
+  const at = (cwd: string) => JSON.stringify({ title: cwd, cwd, standingAsk: { at: NOW - 5 } })
+  const files = {
+    [`${APPS}/me.json`]: at('/x/scratch-1'),
+    [`${APPS}/local_a.json`]: at('/x/garden'),
+    [`${APPS}/local_b.json`]: at('/x/kitchen/.claude/worktrees/w1'),
+    [`${APPS}/local_c.json`]: at('/x/garden'),
+    '/h/.claude/sessions/1.json': JSON.stringify({ hostSessionId: 'local_a', status: 'idle', statusUpdatedAt: NOW }),
+  }
+  const calls: string[] = []
+  on('mcp.call', (_: any, e: any) => {
+    calls.push(`${e.tool} ${JSON.stringify(e.args ?? e.arguments ?? e.input)}`)
+    return { value: { content: [{ type: 'text', text: 'ok' }], isError: false } } as never
+  })
+  const { pass, store, write } = await setup($, on, { isOpen: true }, { CLAUDE_CODE_HOST_SESSION_ID: 'local_a' }, files, false, { osascript: '/x/shed/\n' })
+  await pass(2)
+  const open = async (id: string) => {
+    const bar = await mountOn($)
+    await bar.pointer({ in: `press-${id}`, x: 1, y: 0, type: 'down', button: 'right' } as never)
+    await bar.unmount()
+    await pressOn($, 'menu-folder')
+  }
+  // Its own folder is not offered, and a worktree counts as its project.
+  await open('local_a')
+  expect(await texts($)).toContain('kitchen')
+  expect(await (await mountOn($)).find({ type: 'Button', key: 'menu-in:/x/garden' })).toBeFalsy()
+  await pressOn($, 'menu-in:/x/kitchen')
+  expect(calls).toEqual(['change_directory {"path":"/x/kitchen"}'])
+
+  // The window of macOS.
+  await open('local_a')
+  await pressOn($, 'menu-pick')
+  expect(calls[1]).toBe('change_directory {"path":"/x/shed"}')
+
+  // One that does not run can't be asked.
+  await open('local_b')
+  await pressOn($, 'menu-in:/x/garden')
+  expect(await texts($)).toContain('not running')
+  expect(store.requests?.local_b).toBeUndefined()
+
+  // What another session left for this one.
+  store.requests = { local_a: { text: '', folder: '/x/shop', at: NOW } }
+  await pass(11)
+  expect(calls[2]).toBe('change_directory {"path":"/x/shop"}')
+  expect(store.requests.local_a).toBeUndefined()
+})
+
+test('several sessions are ticked, removed at once, and brought back at once, if that is switched on', async ($, on) => {
+  const files = Object.fromEntries(['a', 'b', 'c'].map((id, i) => [`${APPS}/local_${id}.json`, JSON.stringify({ title: `Task ${id}`, cwd: '/x', standingAsk: { at: NOW - 5 - i } })]))
+  const { store, pass, write } = await setup($, on, { isOpen: true, off: ['motion'] }, {}, files)
+  await pass(2)
+  const has = async (key: string) => {
+    const bar = await mountOn($)
+    const found = Boolean(await bar.find({ type: 'Button', key }))
+    await bar.unmount()
+    return found
+  }
+  expect(await has('select-local_a')).toBe(false)
+  await pressOn($, 'settings')
+  await pressOn($, 'show-select')
+  await pressOn($, 'settings-done')
+  expect(store.options.select).toBe(true)
+  await pressOn($, 'select-local_a')
+  await pressOn($, 'select-local_b')
+  await pressOn($, 'select-local_b')
+  expect(await texts($)).toContain('1 selected')
+  await pressOn($, 'picked-all')
+  expect(await texts($)).toContain('3 selected')
+  expect(await has('picked-all')).toBe(false)
+  // One that goes on by itself is not removed with the rest.
+  write(`${APPS}/local_c.json`, { title: 'Task c', cwd: '/x' })
+  await pass(22)
+  expect(await texts($)).toContain('2 selected')
+  await pressOn($, 'picked-remove')
+  expect(Object.keys(store.dismissed).sort()).toEqual(['local_a', 'local_b'])
+  expect(store.board.notes).toEqual([])
+  expect(await texts($)).toContain('Removed 2 sessions')
+  await pressOn($, 'undo')
+  expect(store.dismissed).toEqual({})
+  expect(store.board.notes.map((n: any) => n.id)).toEqual(['local_a', 'local_b'])
+  await pressOn($, 'select-local_a')
+  await pressOn($, 'picked-none')
+  expect(await has('picked-remove')).toBe(false)
+})
+
+test('a new chat starts from the name of a project, or from the row of folders in the order that was set', async ($, on) => {
+  const at = (cwd: string, ago: number) => JSON.stringify({ title: cwd, cwd, standingAsk: { at: NOW - ago } })
+  const files = {
+    [`${APPS}/local_a.json`]: at('/x/garden', 1),
+    [`${APPS}/local_b.json`]: at('/x/my kitchen/.claude/worktrees/w1', 2),
+    [`${APPS}/local_c.json`]: at('/x/shed', 3),
+    [`${APPS}/local_d.json`]: at('/y/shed', 4),
+    [`${APPS}/local_e.json`]: at('/x/scratch-1', 5),
+  }
+  on('session.cwd', () => ({ value: '/x/garden' }))
+  const { store, did, pass } = await setup($, on, { isOpen: true, options: { byProject: true } }, {}, files)
+  await pass(2)
+  const keys = async (start: string) => {
+    const bar = await mountOn($)
+    const found = (await bar.findAll({ type: 'Button' })).map((b: any) => b.key).filter((k: string) => k?.startsWith(start))
+    await bar.unmount()
+    return found
+  }
+  // Not for a name that two folders have.
+  expect((await keys('new-')).sort()).toEqual(['new-', 'new-/x/garden', 'new-/x/my kitchen'])
+  await pressOn($, 'new-/x/my kitchen')
+  expect(did.at(-1)).toBe('/usr/bin/open claude://code/new?folder=%2Fx%2Fmy%20kitchen')
+
+  expect(await keys('chat-')).toEqual([])
+  await pressOn($, 'settings')
+  await pressOn($, 'show-newChat')
+  await pressOn($, 'page-projects')
+  // `row`: 0 is the first one, 4 is among the ignored ones, under two rows and the text.
+  const drag = async (from: number, to: number, rows = [0, 0]) => {
+    const bar = await mountOn($)
+    const { props } = (await bar.findAll({ in: 'order', type: 'Box' } as never)).find((b: any) => b.props.width > 5) as any
+    const x = (slot: number) => Math.round(slot * (props.width + 1) + 3)
+    await bar.pointer({ in: 'order', type: 'down', button: 'left', x: x(from), y: rows[0] } as never)
+    await bar.pointer({ in: 'order', type: 'move', button: 'left', x: x(to), y: rows[1] } as never)
+    await bar.pointer({ in: 'order', type: 'up', button: 'left', x: x(to), y: rows[1] } as never)
+    await bar.unmount()
+  }
+  await drag(1, 0)
+  expect(store.options.folderOrder).toEqual(['/x/my kitchen', '/x/garden', '/x/shed', '/y/shed', ''])
+  await drag(2, 1)
+  // Put down where it was: nothing to keep.
+  const kept = store.options
+  await drag(1, 1)
+  expect(store.options).toBe(kept)
+  await pressOn($, 'settings-done')
+  const row = ['chat-here', 'chat-/x/my kitchen', 'chat-/x/shed', 'chat-/x/garden', 'chat-/y/shed', 'chat-']
+  expect(await keys('chat-')).toEqual(row)
+  expect(store.options.folderOrder).toEqual(['/x/my kitchen', '/x/shed', '/x/garden', '/y/shed', ''])
+  await pressOn($, 'chat-here')
+  expect(did.at(-1)).toBe('/usr/bin/open claude://code/new?folder=%2Fx%2Fgarden')
+  await pressOn($, 'chat-')
+  expect(did.at(-1)).toBe('/usr/bin/open claude://code/new')
+  expect(did.some(d => d.includes('mkdir'))).toBe(false)
+  // The sessions follow it too if that is on, also when another one is the most urgent.
+  expect((await keys('new-'))[0]).toBe('new-/x/garden')
+  await pressOn($, 'settings')
+  await pressOn($, 'page-projects')
+  await pressOn($, 'show-keepOrder')
+  // Ignored: no button, and last in the list. Dragged back it is where it is put.
+  await drag(0, 0, [0, 4])
+  expect(store.options.ignored).toEqual(['/x/my kitchen'])
+  expect(store.options.folderOrder).toEqual(['/x/shed', '/x/garden', '/y/shed', ''])
+  await pressOn($, 'settings-done')
+  expect(await keys('chat-')).toEqual(row.filter(k => k !== 'chat-/x/my kitchen'))
+  expect(await keys('new-')).toEqual(['new-/x/garden', 'new-', 'new-/x/my kitchen'])
+  await pressOn($, 'settings')
+  await pressOn($, 'page-projects')
+  await drag(0, 0, [4, 0])
+  expect(store.options.ignored).toEqual([])
+  await pressOn($, 'settings-done')
+  expect(await keys('new-')).toEqual(['new-/x/my kitchen', 'new-/x/garden', 'new-'])
+  expect(await keys('chat-')).toEqual(row)
+  // Also under a list that scrolls.
+  store.options = { ...store.options, shown: 2 }
+  await pass(22)
+  expect(await keys('chat-')).toEqual(row)
+})
+
+test('environments take the place of folders if that is chosen, and folders stay when the app does not list them', async ($, on) => {
+  const at = (cwd: string, ago: number) => JSON.stringify({ title: cwd, cwd, standingAsk: { at: NOW - ago } })
+  const files = { [`${APPS}/local_a.json`]: at('/x/garden', 1), [`${APPS}/local_b.json`]: at('/x/shed', 2) }
+  on('session.cwd', () => ({ value: '/x/garden' }))
+  const preset = (name: string, where: string, kind = 'local') => ({ name, kind, where })
+  let text = 'Refused: not now'
+  let asked = 0
+  on('mcp.call', () => {
+    asked++
+    return { value: { content: [{ type: 'text', text }], isError: false } } as never
+  })
+  const { store, did, pass } = await setup($, on, { isOpen: true, options: { byProject: true, newChat: true } }, {}, files)
+  await pass(22)
+  expect(asked).toBe(0)
+  const choose = async (value: string) => {
+    await pressOn($, 'settings')
+    await pressOn($, 'page-projects')
+    const bar = await mountOn($)
+    await bar.select({ key: 'sortBy', value })
+    const said = (await bar.findAll({ type: 'Text' })).filter((t: any) => t.props?.color === 'warning').length
+    await bar.unmount()
+    await pressOn($, 'settings-done')
+    return said
+  }
+  const keys = async () => {
+    const bar = await mountOn($)
+    const found = (await bar.findAll({ type: 'Button' })).map((b: any) => b.key).filter((k: string) => /^(new|chat)-/.test(k ?? ''))
+    await bar.unmount()
+    return found
+  }
+  expect(await choose('environment')).toBe(1)
+  expect(await keys()).toEqual(['new-/x/garden', 'new-/x/shed', 'chat-here', 'chat-/x/garden', 'chat-/x/shed', 'chat-'])
+
+  text = `Some words {about} it.\n${JSON.stringify({ presets: [preset('Vegetables', '/x/garden'), preset('Second', '/x/garden'), preset('Attic', '/x/attic'), preset('Far', '/x/far', 'ssh')] })}`
+  expect(await choose('environment')).toBe(0)
+  // The shed has none: it keeps its name, but gets no button.
+  expect(await keys()).toEqual(['new-/x/garden', 'new-/x/shed', 'chat-here', 'chat-/x/attic', 'chat-/x/garden', 'chat-'])
+  expect(store.board.notes.map((n: any) => n.project).sort()).toEqual(['Vegetables', 'shed'])
+  await pressOn($, 'chat-/x/attic')
+  expect(did.at(-1)).toBe('/usr/bin/open claude://code/new?folder=%2Fx%2Fattic')
+
+  // Asked again now and then, not each time it looks.
+  await pass(60)
+  expect(asked).toBe(2)
+  await choose('folder')
+  expect(store.board.notes.map((n: any) => n.project).sort()).toEqual(['garden', 'shed'])
+})
+
+test('folders get a color on the parts that are switched on, by themselves or as chosen, and only if that is on', async ($, on) => {
+  const at = (title: string, cwd: string) => JSON.stringify({ title, cwd, standingAsk: { at: NOW - 5 } })
+  const files = { [`${APPS}/local_a.json`]: at('A', '/x/garden'), [`${APPS}/local_b.json`]: at('B', '/x/kitchen'), [`${APPS}/local_c.json`]: at('C', '/x/scratch-1'), [`${APPS}/local_d.json`]: at('D', '/x/garden'), [`${APPS}/local_e.json`]: at('E', '/x/garden') }
+  on('session.cwd', () => ({ value: '/x/garden' }))
+  const { store, pass } = await setup($, on, { isOpen: true, options: { byProject: true, newChat: true } }, {}, files)
+  await pass(2)
+  const fills = async () => {
+    const bar = await mountOn($)
+    const found = (await bar.findAll({ type: 'Box' })).map((b: any) => b.props?.backgroundColor).filter((c: any) => /^#.{8}$/.test(c ?? ''))
+    await bar.unmount()
+    return found
+  }
+  const count = async (end: string) => (await fills()).filter((c: string) => c.endsWith(end)).length
+  expect(await fills()).toEqual([])
+
+  await pressOn($, 'settings')
+  await pressOn($, 'page-colors')
+  await pressOn($, 'show-colorBy')
+  await pressOn($, 'settings-done')
+  // Two headers and three buttons, with the one of this session; and a block per project, also for the three sessions of garden. Nothing for no folder.
+  expect([await count('40'), await count('1f')]).toEqual([5, 2])
+  expect(new Set(await fills()).size).toBe(4)
+
+  // A block that is cut in two by the height of the bar touches: no space in between, and no round corners there.
+  const options = store.options
+  store.options = { ...options, shown: 2 }
+  await pass(22)
+  const cut = await mountOn($)
+  const parts = (await cut.findAll({ type: 'Box' })).map((b: any) => b.props).filter((p: any) => p?.backgroundColor?.endsWith('1f'))
+  await cut.unmount()
+  expect(parts.map((p: any) => [p.marginTop, p.marginBottom])).toEqual([[0, -2], [-2, 0], [0, 0]])
+  store.options = options
+  await pass(22)
+
+  await pressOn($, 'settings')
+  await pressOn($, 'page-colors')
+  const bar = await mountOn($)
+  await bar.select({ key: 'color:', value: '#30a46c' })
+  await bar.select({ key: 'color:/x/garden', value: 'own' })
+  await bar.input({ key: 'hex-/x/garden', text: 'greenish' })
+  expect(store.options.folderColors).toEqual({ '': '#30a46c' })
+  await bar.input({ key: 'hex-/x/garden', text: ' #ABC ' })
+  await bar.unmount()
+  expect(store.options.folderColors).toEqual({ '': '#30a46c', '/x/garden': '#aabbcc' })
+  await pressOn($, 'show-colorHeader')
+  await pressOn($, 'show-colorPills')
+  await pressOn($, 'settings-done')
+  expect(await count('40')).toBe(0)
+  expect(await fills()).toContain('#aabbcc1f')
+  expect(await fills()).toContain('#30a46c1f')
+})
+
+const keysOf = async ($: any): Promise<string[]> => (await (await mountOn($)).findAll({ type: 'Button' })).map((b: any) => String(b.props?.key ?? b.key))
+
+test('a board of an earlier version, without the newer settings, is drawn all the same', async ($, on) => {
+  const { store, pass } = await setup($, on, { view: 'projects', options: { ignored: ['/x/shed'] } }, {}, { [`${APPS}/local_a.json`]: JSON.stringify({ title: 'A', cwd: '/x/garden', standingAsk: { at: NOW } }) })
+  await pass(2)
+  const { ignored: _, keepOrder: __, ...options } = store.board.options
+  const { places: ___, ...board } = store.board
+  store.board = { ...board, options }
+  // Coming on screen shows what is on the board, and does not draw one itself.
+  await $.session.attach({ surface: 'desktop', clientId: 'app' } as never)
+  expect(await keysOf($)).toContain('show-keepOrder')
+})
+
+test('in a project the newest session comes first, and the project of the most urgent one is on top', async ($, on) => {
+  const app = (title: string, cwd: string, createdAt: number) => JSON.stringify({ title, cwd, createdAt, lastTurnEdgeAt: NOW, standingAsk: { at: NOW - createdAt } })
+  const { pass } = await setup($, on, { isOpen: true, options: { byProject: true } }, {}, {
+    [`${APPS}/local_a.json`]: app('Most urgent', '/x/garden', 1),
+    [`${APPS}/local_b.json`]: app('Newer', '/x/garden', 5),
+    [`${APPS}/local_c.json`]: app('In between', '/x/kitchen', 3),
+  })
+  await pass(2)
+  expect((await keysOf($)).filter((k: string) => /^open-/.test(k))).toEqual(['open-local_b', 'open-local_a', 'open-local_c'])
+})
+
+test('each session that alerted is marked until it is opened, and the mark of the last one moves', async ($, on) => {
+  const app = (title: string, at: number) => JSON.stringify({ title, cwd: '/x/garden', standingAsk: { at } })
+  const { store, pass, write } = await setup($, on, { heeded: 1, isOpen: true, options: { colorBy: true, byProject: true } }, { CLAUDE_CODE_HOST_SESSION_ID: 'local_me' }, { [`${APPS}/local_a.json`]: app('A', NOW - 5000), [`${APPS}/local_b.json`]: app('B', NOW - 3000), [`${APPS}/local_me.json`]: app('Mine', NOW - 1000) })
+  const marks = async (alt: string) => (await (await mountOn($)).findAll({ type: 'Svg' })).filter((s: any) => s.props.alt === alt).map((s: any) => s.props.source)
+  const unseen = () => store.board.notes.filter((n: any) => n.isUnseen).map((n: any) => n.id).sort()
+  await pass(2)
+  expect(unseen()).toEqual(['local_a', 'local_b', 'local_me'])
+  // Its own does not count here. Coming to it takes away that mark only.
+  await $.session.attach({ surface: 'desktop', clientId: 'app' } as never)
+  expect(unseen()).toEqual(['local_a', 'local_b'])
+  const [last, ...more] = await marks('Alerted last')
+  expect(more).toEqual([])
+  expect(last).toContain(`stroke:${colorsOf(store.board.folders, {})['/x/garden']}`)
+  expect(last).toContain('animation:run 3.5s')
+  const before = await marks('Not opened yet')
+  expect(before.length).toBe(1)
+  // Slower and less bright than that of the last one.
+  expect(before[0]).toContain('animation:run 8s')
+  // It alerts again once the person is somewhere else: marked again, and the others stay.
+  await $.session.detach({ surface: 'desktop', clientId: 'app', reason: 'detach' } as never)
+  write(`${APPS}/local_me.json`, { title: 'Mine', cwd: '/x/garden', standingAsk: { at: NOW + 5000 } })
+  await pass(21)
+  expect(unseen()).toEqual(['local_a', 'local_b', 'local_me'])
+  // The session on screen has a mark as well, and pressing its row takes it away.
+  expect([(await marks('Alerted last')).length, (await marks('Not opened yet')).length]).toEqual([1, 2])
+  await pressOn($, 'open-local_me')
+  expect(unseen()).toEqual(['local_a', 'local_b'])
+  const pick = async (value: string) => {
+    await pressOn($, 'settings')
+    await pressOn($, 'page-colors')
+    const bar = await mountOn($)
+    await bar.select({ key: 'alert', value } as never)
+    await bar.unmount()
+    await pressOn($, 'settings-done')
+  }
+  store.options = { ...store.options, colorBy: false }
+  await pressOn($, 'settings')
+  await pressOn($, 'settings-done')
+  expect((await marks('Alerted last'))[0]).toContain('stroke:#808080')
+  await pick('pulse')
+  expect((await marks('Alerted last'))[0]).toContain('fill="#ff8a00"')
+  await pick('off')
+  expect([...(await marks('Alerted last')), ...(await marks('Not opened yet'))]).toEqual([])
 })

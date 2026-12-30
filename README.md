@@ -8,6 +8,10 @@
   <a href="#install">Install</a> · <a href="#who-is-who">Who is who</a> · <a href="#what-the-buttons-do">Buttons</a> · <a href="#right-click-menu">Menu</a> · <a href="#settings">Settings</a> · <a href="#what-it-reads-and-runs">Privacy</a>
 </p>
 
+<p align="center">
+  <a href="https://mods4claude.com/mods/oxygenism-sessionmanager-session-notifications"><img src="https://mods4claude.com/badge/oxygenism-sessionmanager-session-notifications.svg" alt="Listed on mods4claude"></a>
+</p>
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/bar-dark.svg">
   <img src="docs/images/bar-light.svg" width="100%" alt="The expanded bar with eight sessions. Two of them are indented under the session that started them">
@@ -135,6 +139,7 @@ Right-click a session in the expanded bar, or hold Ctrl and click:
 | Item | What happens |
 | --- | --- |
 | **Open in** | Opens the session in split view, or its folder in Finder, Terminal, iTerm2, VS Code, Cursor or PhpStorm, as far as you have them |
+| **Move to folder** | Gives the session another project folder: one that other sessions worked in this week, or one you pick. The app moves it when a reply in that session ends, so an idle one moves after its next reply. Not for a session in a worktree |
 | **Rename** | Changes the title, in the app too |
 | **Copy session ID** | Copies the ID of the conversation |
 | **Nest under** | Puts the session under another one, or on its own again. Only in the bar: the sidebar keeps its own order. Not there when "Group linked sessions" is off |
@@ -180,12 +185,19 @@ The cog opens them. They apply to all sessions.
 | Project and summary | The second line of each row | on |
 | Usage | The share of the 5-hour limit | on |
 | Group linked sessions | Puts sessions under the one that started them | on |
-| Group by project | Lists the sessions per project, the Later list too | off |
+| Group by project | Lists the sessions per project, the Later list too. The project with the most urgent session comes first, and in a project the newest session does. Click a project's name to start a new chat there | off |
 | Chrome button, Pause and resume, Later | Shows those buttons | on |
+| Select several | A box in each row that you can remove. Tick some and remove them at once, with one **Undo** for all of them | off |
+| New chat buttons | A row at the bottom with a button for each project folder of the last week, and one for no folder, to start a new chat there. The folder of the session you are in comes first. The row scrolls sideways. You set its order on the Projects page of the settings: drag the folders to where you want them, or to Ignored | off |
 | Right-click menu | Without it, a right-click does nothing | on |
+| Ignored | On the Projects page: a folder you drag there gets no new chat button and no color. Its sessions stay in the bar | none |
+| Keep sessions in the order below | On the Projects page: the sessions follow your order of the projects, also when one lower down needs your input. Ignored ones come last | off |
+| Headers, colors and new chats by | Whether those are project folders, or the environments you saved in the app. With environments, a session gets the name of the environment of its folder, and only the environments have a new chat button. If two are for the same folder, the bar shows one of them, and a new chat gets the one you used last | Folder |
+| Mark new alerts | On the Colors page: marks each session that finished, asked or came back, until you open it. The session on screen is marked too, until you press its row, reply or go to another session. **Circling line** goes round its row, in the color of its project, or in gray if that has none. **Pulse** is a light behind its row that slowly goes up and down, orange for needs input and green for finished. The last alert is the brightest and moves the fastest. With animations off, nothing moves | Circling line |
+| Color by folder | On the Colors page: a color for each project folder, on the headers, the background of the sessions and the new chat buttons. You switch each of those three on or off, and pick a color per folder from a list or as hex. A folder without one gets a color by itself | off |
 | Animations | Without them, dots and robots stand still. "Reduce motion" in macOS does the same. Six moving robots take about 5% of one processor core | on |
 | Sound | Plays when a session finishes, needs input or comes back | on |
-| Sessions shown at once | With a number, from 2 to 10, the bar is as high as that many sessions, and you scroll for the rest. The most urgent ones are on top, whatever their project. The app also has its own limit, of about 15 lines or half the window, so a small screen can show fewer | All |
+| Sessions shown at once | With a number, from 2 to 10, the bar is as high as that many sessions, and you scroll for the rest. The most urgent ones are on top. Grouped by project, the project with the most urgent session comes first. The app also has its own limit, of about 15 lines or half the window, so a small screen can show fewer | All |
 | Pause all near the 5-hour limit | Pauses at 80, 85, 90 or 95% | off |
 | Stuck and waiting reminders | The hourglass, and a second sound for a question that waits | 10 min |
 | Shortcut to the next session | See [above](#jump-to-whoever-needs-you) | Ctrl+Option+N |
@@ -198,6 +210,7 @@ Everything stays on your Mac. The mod makes no network connections of its own an
 
 - the app's own session records in `~/Library/Application Support/Claude/claude-code-sessions`: title, folder, times, and the summary the app makes after each turn
 - `~/.claude/sessions/<pid>.json`, for whether a session is busy. It never reads the `.key` files next to those
+- the names and folders of the environments you saved in the app, which the app itself gives it
 
 **Fork** is the only thing that touches a conversation file: it copies the one in `~/.claude/projects` and leaves the original as it is. For **Send findings to**, the mod only passes on the prompt you approved. Claude writes the report and sends it to the other session.
 
@@ -209,11 +222,12 @@ Everything stays on your Mac. The mod makes no network connections of its own an
 | `pgrep`, `ps` | Finding commands of Claude that still run in background |
 | `notifyutil` | Telling the other sessions that something changed. This signal stays inside macOS and holds no data |
 | `pkill` | Once an hour, ending listeners of this mod that a crashed session left behind |
-| `open` | Going to a session or to Chrome, and opening a session's folder in another app |
+| `open` | Going to a session or to Chrome, starting a new chat in a folder, and opening a session's folder in another app |
 | `find`, `uuidgen`, `sh`, `sed` | **Fork**: finding the conversation, and copying it under a new ID |
 | `afplay` | The sounds |
-| `sleep` | Only with a number at "Sessions shown at once": keeping the list where you scrolled it. A session you scroll in can have several at once. Each ends after ten minutes at most, or when the session closes |
+| `sleep` | Only with a number at "Sessions shown at once": keeping the list where you scrolled it. A session you scroll in can have several at once. Each ends after two and a half minutes at most, or when the session closes |
 | `osascript` | Showing a Chrome tab. It reads the numbers of the open tabs, not their titles or addresses. macOS asks you once whether Claude may control Chrome |
+| `osascript` | **Move to folder**: the window of macOS to pick a folder in |
 | `osascript` | Waiting for the shortcut, one for each session on screen. macOS only tells it about that one key, so it sees nothing else you type. It takes about 45 MB of memory |
 | `osascript` | Choosing a new shortcut. For ten seconds at most, macOS tells it about every possible shortcut, but not about what you type |
 
@@ -227,7 +241,7 @@ Everything stays on your Mac. The mod makes no network connections of its own an
 - A command that never ends, such as a dev server, keeps its session "in background".
 - A long command looks the same as one that hangs. The hourglass can't tell them apart.
 - The bar shows the same in every session: with the Later list or the settings open, they stay open when you go to another one.
-- With a number at "Sessions shown at once", the list can go back to the top about ten minutes after you scroll.
+- With a number at "Sessions shown at once", the list can go back to the top a few minutes after you scroll.
 - A notification goes away by itself when the session works again, when you archive it, and after a week.
 
 ## Development
@@ -248,6 +262,7 @@ claude plugin test .
 | `hooks/bar.tsx`, `hooks/actions.ts` | The drawing, and what its buttons do |
 | `hooks/menu.ts`, `hooks/card.tsx`, `hooks/press.tsx` | The right-click menu: what it does, how it looks, and hearing the click |
 | `hooks/notes.ts`, `hooks/options.ts` | The logic without side effects, and the settings, times and shortcut |
+| `hooks/colors.ts`, `hooks/sort.tsx` | The colors of the projects, and dragging them into order |
 | `hooks/icons.ts`, `hooks/marks.ts`, `hooks/robots.ts` | Icons, dots and robots |
 | `docs/draw.mjs` | Draws the pictures on this page from those three files: `node docs/draw.mjs`, with Node 24 or later |
 

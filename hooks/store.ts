@@ -1,7 +1,7 @@
 import type { EngineInterface } from 'claude-code'
 
-import type { Board, Feature, Later, Note, Options, Pause } from '../types'
-import { WEEK, appFrom, changedFrom, freeAt, holdFor, jobsFrom, limitOf, notesFrom, ongoing, pickedUp, procFrom, reminderFor, shareOf, soundFor, usageAfter, withDue, withRobots } from './notes'
+import type { Board, Feature, Later, Note, Options, Pause, Places } from '../types'
+import { foldersFrom, WEEK, appFrom, changedFrom, freeAt, holdFor, isUnseen, jobsFrom, limitOf, notesFrom, ongoing, pickedUp, placesFrom, procFrom, reminderFor, shareOf, soundFor, usageAfter, withDue, withRobots } from './notes'
 import type { Cleared, Hold, Pauses, Proc, Scan, Turn, Turns, Usage } from './notes'
 import { OPTIONS } from './options'
 import { BACK_TIME, EXIT_TIME, changeTime } from './robots'
@@ -63,11 +63,12 @@ async function readChanged<T extends { mtime: number }>(
   return found
 }
 
-type Request = { text: string; at: number }
+// `folder`: where to move to, instead of a prompt.
+type Request = { text: string; at: number; folder?: string }
 type Entry = number | string | Later[string] | Request
 
 // Adds entries to a shared list; one that is undefined is taken out.
-export async function put($: EngineInterface, key: 'dismissed' | 'paused' | 'later' | 'nested' | 'stopped' | 'requests', entries: Record<string, Entry | undefined>): Promise<void> {
+export async function put($: EngineInterface, key: 'dismissed' | 'paused' | 'later' | 'nested' | 'stopped' | 'requests' | 'looked', entries: Record<string, Entry | undefined>): Promise<void> {
   for (let i = 0; i < 5; i++) {
     const { value, version } = await $.store.get(key, { isVersioned: true })
     const all = Object.entries({ ...(value as Record<string, Entry> | undefined), ...entries }).filter(([, v]) => v !== undefined)
@@ -134,7 +135,7 @@ async function tidy($: EngineInterface, found: Scan): Promise<void> {
   // Every account shares this store. One folder that can't be read, and nothing is known to be gone.
   const kept = await recorded($).catch(() => undefined)
   if (!kept) return
-  for (const key of ['dismissed', 'nested', 'stopped', 'requests', 'paused'] as const) {
+  for (const key of ['dismissed', 'nested', 'stopped', 'requests', 'paused', 'looked'] as const) {
     const gone = Object.keys(((await $.store.get(key)) as Record<string, Entry> | undefined) ?? {}).filter(id => !kept.has(id))
     if (gone.length > 0) await put($, key, Object.fromEntries(gone.map(id => [id, undefined])))
   }
@@ -160,10 +161,12 @@ async function scan($: EngineInterface, before: number, now: number, tries = 3):
   // Only <pid>.json: the .key files beside them are secrets.
   const procs = await readChanged($, `${claudeDir}/sessions`, /^(\d+)\.json$/, 0, old.procs, procFrom)
   const isUntidy = now - (old.tidied ?? 0) > HOUR
+  // Those of versions before 0.31 do not say when it was started: read them again.
+  const known = Object.fromEntries(Object.entries(old.apps).filter(([, a]) => a.born !== undefined))
   const next: Scan = {
     at: now,
     since: old.since,
-    apps: await readChanged($, await appDir($), /^(local_[\w-]+)\.json$/, now - WEEK, old.apps, appFrom),
+    apps: await readChanged($, await appDir($), /^(local_[\w-]+)\.json$/, now - WEEK, known, appFrom),
     procs,
     jobs: await findJobs($, procs, old.jobs),
     tidied: isUntidy ? now : old.tidied,
@@ -181,6 +184,22 @@ async function scan($: EngineInterface, before: number, now: number, tries = 3):
   const cleared = await clearedOf($)
   const hidden = ((await $.store.get('off')) as Feature[] | undefined) ?? []
   return soundFor(old, next, cleared, hidden, { ...pauses, ...(await stoppedOf($)) }) ?? reminderFor(before, next, later, cleared, hidden, pauses, (await optionsOf($)).remindAfter * MINUTE)
+}
+
+// The environments the person saved in the app, and when they were last asked for.
+type Known = { at: number; places: Places }
+
+// Asks the app for them, unless that was done less than `rest` ago. False if it does not say, and then the ones from before stay.
+export async function learnPlaces($: EngineInterface, rest: number): Promise<boolean> {
+  const now = await $.clock.now()
+  const known = (await $.store.get('places')) as Known | undefined
+  if (known && now - known.at < rest) return true
+  const places = await $.mcp.call('ccd_session', 'list_start_targets', {}).then(
+    r => placesFrom(r.content.map(c => ('text' in c ? String(c.text) : '')).join('\n')),
+    () => undefined,
+  )
+  await $.store.set('places', { at: now, places: places ?? known?.places ?? {} })
+  return places !== undefined
 }
 
 export async function optionsOf($: EngineInterface): Promise<Options> {
@@ -209,20 +228,20 @@ export async function letGo($: EngineInterface, ids: string[]): Promise<void> {
 // Until when the news of a session was dealt with: removed, or put away for later.
 // Leaves something for another session to do. Its own mod gives it that as a prompt of the person: a message from this
 // session would only be one from another Claude. False if it is not loaded, so that nobody would pick it up.
-export async function request($: EngineInterface, id: string, text: string): Promise<boolean> {
+export async function request($: EngineInterface, id: string, text: string, folder?: string): Promise<boolean> {
   const found = (await $.store.get('records')) as Scan | undefined
   if (!Object.values(found?.procs ?? {}).some(p => p.host === id)) return false
-  await put($, 'requests', { [id]: { text, at: await $.clock.now() } })
+  await put($, 'requests', { [id]: { text, at: await $.clock.now(), folder } })
   await $.process.run(['/usr/bin/notifyutil', '-p', SIGNAL]).catch(() => {})
   return true
 }
 
 // Takes what was left for this session, once. Nobody expects an old one any more.
-export async function requestFor($: EngineInterface, me: string): Promise<string | undefined> {
+export async function requestFor($: EngineInterface, me: string): Promise<Request | undefined> {
   const left = ((await $.store.get('requests')) as Record<string, Request> | undefined)?.[me]
   if (!left) return undefined
   await put($, 'requests', { [me]: undefined })
-  return (await $.clock.now()) - left.at < 10 * MINUTE ? left.text : undefined
+  return (await $.clock.now()) - left.at < 10 * MINUTE ? left : undefined
 }
 
 async function stoppedOf($: EngineInterface): Promise<Record<string, number>> {
@@ -274,22 +293,31 @@ export async function draw($: EngineInterface, tries = 3): Promise<void> {
   const nested = ((await $.store.get('nested')) as Record<string, string> | undefined) ?? {}
   const stopped = await stoppedOf($)
   const listed = withDue(notesFrom({ ...found, at: now }, cleared, turns, '', pauses, options.remindAfter * MINUTE), off.includes('later') ? {} : Object.fromEntries(later), now)
+  const places = options.sortBy === 'environment' ? (((await $.store.get('places')) as Known | undefined)?.places ?? {}) : {}
+  const projectOf = (id: string, project: string) => places[found.apps[id]?.folder ?? ''] ?? project
   const board: Board = {
     at: (value as Board | undefined)?.at ?? 0,
     isOpen: (await $.store.get('isOpen')) === true,
     view: ((await $.store.get('view')) as Board['view'] | undefined) ?? '',
     off,
     folded: ((await $.store.get('folded')) as string[] | undefined) ?? [],
-    later: Object.fromEntries(later.filter(([, a]) => a.due === undefined || a.due > now)),
+    later: Object.fromEntries(later.filter(([, a]) => a.due === undefined || a.due > now).map(([id, a]) => [id, { ...a, project: projectOf(id, a.project) }])),
     limit: limitOf(usage, now),
     options,
+    folders: foldersFrom(Object.values(found.apps), options.folderOrder, places),
+    places,
     notes: withRobots(listed.map(n => (n.kind === 'done' && stopped[n.id] ? { ...n, isStopped: true } : n)), (value as Board | undefined)?.notes ?? []).map(n => ({
       ...n,
+      project: projectOf(n.id, n.project),
       parent: nested[n.id] ?? n.parent,
       usage: shareOf(usage, n.id, now),
       until: n.pause === 'paused' && held?.ids.includes(n.id) ? freeAt(held, usage) : undefined,
     })),
   }
+  const looked = ((await $.store.get('looked')) as Record<string, number> | undefined) ?? {}
+  // From versions 0.32 and 0.33, that kept one time for all.
+  const floor = ((await $.store.get('heeded')) as number | undefined) ?? found.since
+  for (const n of board.notes) if (isUnseen(n, looked, floor)) n.isUnseen = true
   const isNew = JSON.stringify(board) !== JSON.stringify(value)
   // Somebody else just wrote one, perhaps without what is new here.
   if (isNew && !(await $.store.set('board', board, { ifVersion: version })).isSet && tries > 1) return draw($, tries - 1)
@@ -321,7 +349,8 @@ async function show($: EngineInterface, { at: _, ...board }: Board): Promise<voi
       if (move.back) play($, id, move, robot ? MINUTE : BACK_TIME)
       else play($, id, { ...move, robot }, changeTime(robot as Robot))
     }
-  await change($, { ...board, notes: dressed(board.notes.map(n => ({ ...n, isCurrent: n.id === me }))) })
+  // A session that still runs an earlier version leaves out what is newer than that: a bar that misses a setting is not drawn.
+  await change($, { ...board, folders: board.folders ?? [], places: board.places ?? {}, options: await optionsOf($), notes: dressed(board.notes.map(n => ({ ...n, isCurrent: n.id === me }))) })
 }
 
 // Only once: a bar that is drawn anew later, as after opening the settings, shows how things are by then.
@@ -367,14 +396,16 @@ export async function follow($: EngineInterface, isNew: boolean): Promise<Sound>
     else await show($, board)
     return undefined
   }
-  return claim($, PERIOD - 200)
+  const sound = await claim($, PERIOD - 200)
+  if ((await optionsOf($)).sortBy === 'environment') await learnPlaces($, 10 * MINUTE)
+  return sound
 }
 
 // Scans, unless another session did so less than `rest` ago.
 async function claim($: EngineInterface, rest: number, tries = 3): Promise<Sound> {
   const now = await $.clock.now()
   const { value, version } = await $.store.get('board', { isVersioned: true })
-  const held = (value as Board | undefined) ?? { at: 0, isOpen: false, view: '', off: [], folded: [], later: {}, limit: '', options: OPTIONS, notes: [] }
+  const held = (value as Board | undefined) ?? { at: 0, isOpen: false, view: '', off: [], folded: [], later: {}, limit: '', options: OPTIONS, folders: [], places: {}, notes: [] }
   if (now - held.at < rest) return undefined
   if (!(await $.store.set('board', { ...held, at: now }, { ifVersion: version })).isSet) return tries > 1 ? claim($, rest, tries - 1) : undefined
   const sound = await scan($, held.at, now)
@@ -450,4 +481,24 @@ export async function publish($: EngineInterface, me: string, own: Turn | undefi
     await (turn ? $.store.set(`turn:${me}`, { ...turn, since: now }) : $.store.delete(`turn:${me}`))
   }
   return text
+}
+
+// Has the bar of a session that was just opened from another bar show its own row: each bar starts at the top.
+// shortcut: the engine takes a bar of less than 16 lines to show everything, and does not move it. Until the app tells it the height.
+export async function reveal($: EngineInterface): Promise<void> {
+  const opened = (await $.store.get('opened')) as { id: string; at: number } | undefined
+  if (!opened || opened.id !== me || (await $.clock.now()) - opened.at > 10_000) return
+  // Twice: the app measures the rows once they are drawn, and that takes longer in a long chat.
+  for (const wait of [400, 800]) {
+    await $.clock.sleep(wait)
+    await $.ui.scroll({ to: { key: `open-${me}` } })
+  }
+}
+
+// This session comes on screen or leaves it: if it is marked, the person has seen it now.
+export async function heed($: EngineInterface): Promise<void> {
+  const board = (await $.store.get('board')) as Board | undefined
+  if (!board?.notes.some(n => n.id === me && n.isUnseen)) return
+  await put($, 'looked', { [me]: await $.clock.now() })
+  await draw($)
 }

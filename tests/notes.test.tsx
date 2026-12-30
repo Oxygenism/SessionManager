@@ -1,5 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 
+import { PALETTE, colorsOf } from '../hooks/colors'
 import { activityFrom, appFrom, duration, notesFrom, pickedUp, changedFrom, jobsFrom, planAfter, limitOf, ongoing, shareOf, soundFor, tabFrom, treeFrom, usageAfter, withRobots, freeAt, holdFor, progressOf, reminderFor, withDue } from '../hooks/notes'
 import { choicesAt, dueFrom, keyOf, whenOf, readKey, shortcutOf } from '../hooks/options'
 import type { App, Proc, Scan, Usage } from '../hooks/notes'
@@ -163,7 +164,12 @@ test('the Chrome tab comes from the call, from a batch of them, or from the answ
 })
 
 test('an app record without the optional fields still parses', async () => {
-  expect(appFrom('{"cwd":"/x/scratch-1"}', 5)).toEqual({ mtime: 5, title: 'Untitled session', project: '', edge: 0, ask: 0, isBlocked: false, isArchived: false, question: '', summary: '', parent: '' })
+  expect(appFrom('{"cwd":"/x/scratch-1"}', 5)).toEqual({ mtime: 5, title: 'Untitled session', project: '', folder: '', edge: 0, ask: 0, isBlocked: false, isArchived: false, question: '', summary: '', parent: '', born: 0 })
+  // A worktree is shown as the project it was made from.
+  const project = (record: object) => appFrom(JSON.stringify(record), 5).project
+  expect(project({ cwd: '/x/garden/.claude/worktrees/clever-shed-1', originCwd: '/x/garden/.claude/worktrees/clever-shed-1' })).toBe('garden')
+  expect(project({ cwd: '/y/clever-shed-1', worktreePath: '/y/clever-shed-1', originCwd: '/x/garden' })).toBe('garden')
+  expect(project({ cwd: '/x/kitchen', originCwd: '/x/garden' })).toBe('kitchen')
   expect(appFrom('{"spawnedFrom":{"sessionId":"local_p"}}', 5).parent).toBe('local_p')
 })
 
@@ -722,4 +728,11 @@ test('a shortcut needs a key macOS knows, and more than Shift for a letter', asy
   const all = readKey.at(-1)!.split(' ').map(Number).filter(n => n !== 53)
   expect(all.every(n => keyOf(shortcutOf(n)) && keyOf(shortcutOf(n))!.code + keyOf(shortcutOf(n))!.modifiers === n)).toBe(true)
   for (const bad of ['', 'n', 'shift+n', 'ctrl+', 'hyper+n', 'ctrl+foo', 'ctrl', "ctrl+n; rm -rf /"]) expect([bad, keyOf(bad)]).toEqual([bad, undefined])
+})
+
+test('folders differ in color as long as there are enough, and keep theirs', () => {
+  const some = PALETTE.map((_, i) => `/x/f${i}`)
+  expect(new Set(Object.values(colorsOf(some, {}))).size).toBe(PALETTE.length)
+  expect(Object.keys(colorsOf([...some, '/x/more', ''], {})).length).toBe(PALETTE.length + 1)
+  expect(colorsOf(['/x/a', '/x/b'], { '/x/a': '#123456' })['/x/b']).toBe(colorsOf(['/x/b', '/x/a'], {})['/x/b'])
 })

@@ -1,11 +1,12 @@
 import type { EngineInterface } from 'claude-code'
 
-import type { Feature, Later, Note, Options, Pause, Undo } from '../types'
+import type { Feature, Later, Note, Options, Pause, Undo, View } from '../types'
+import { hexFrom } from './colors'
 import { dueFrom, readKey, shortcutOf } from './options'
 import type { Exit } from './robots'
 import { NO_MENU } from './menu'
 import { change, values } from './state'
-import { TICK, draw, leave, letGo, optionsOf, put, stay, unarchive } from './store'
+import { TICK, draw, leave, learnPlaces, letGo, optionsOf, put, stay, unarchive } from './store'
 
 // What the buttons of the bar do. Each changes this session's own bar at once, and then the board for the others.
 
@@ -27,7 +28,42 @@ const SHOW_TAB = `on run argv
 end run`
 
 export async function open($: EngineInterface, id: string): Promise<void> {
+  await $.store.set('opened', { id, at: await $.clock.now() })
   await $.process.run(['/usr/bin/open', `claude://claude.ai/epitaxy/${id}`])
+  // Pressing the row of the session on screen opens nothing, so that would leave its mark.
+  await put($, 'looked', { [id]: await $.clock.now() })
+  await draw($)
+}
+
+// Opens a new chat in this folder, or without one for ''. Nothing is sent: that is up to the person.
+// Without a folder this is the link of the app's own "New Claude Code Session". Making a folder for it had the app ask to trust it.
+export async function startIn($: EngineInterface, folder: string): Promise<void> {
+  await $.process.run(['/usr/bin/open', `claude://code/new${folder && `?folder=${encodeURIComponent(folder)}`}`])
+}
+
+// Puts the folders in this order, and leaves out the ignored ones.
+export async function orderFolders($: EngineInterface, order: unknown[], ignored: unknown[]): Promise<void> {
+  const [wanted, unwanted] = [order, ignored].map(all => all.filter(f => typeof f === 'string'))
+  // One that is not listed now keeps what it had, for when it is back.
+  const others = (old: string[]) => old.filter(f => !wanted!.includes(f) && !unwanted!.includes(f))
+  const options = await optionsOf($)
+  await setOption($, { folderOrder: [...wanted!, ...others(options.folderOrder)], ignored: [...unwanted!, ...others(options.ignored)] })
+}
+
+// Has the headers, the colors and the buttons be folders or environments.
+export async function sortBy($: EngineInterface, wanted: string): Promise<void> {
+  const isKnown = wanted === 'folder' || (await learnPlaces($, 0))
+  await setOption($, { sortBy: wanted === 'environment' ? 'environment' : 'folder' })
+  if (!isKnown) await change($, { notice: { id: 'sortBy', text: 'The app did not list your environments. Folders are shown until it does.' } })
+}
+
+// Gives a folder the color that was picked or typed, or for '' the one it had by itself. Says so if it is no color.
+export async function colorFolder($: EngineInterface, folder: string, text: string): Promise<void> {
+  const color = hexFrom(text)
+  if (text && !color) return change($, { notice: { id: `color:${folder}`, text: 'Not a color. Try #3b82f6.' } })
+  const { [folder]: _, ...others } = (await optionsOf($)).folderColors
+  await change($, { choosing: '' })
+  await setOption($, { folderColors: color ? { ...others, [folder]: color } : others })
 }
 
 export async function showTab($: EngineInterface, tab: string | undefined): Promise<void> {
@@ -37,7 +73,7 @@ export async function showTab($: EngineInterface, tab: string | undefined): Prom
   await $.process.run(['/usr/bin/open', '-a', 'Google Chrome'])
 }
 
-export async function show($: EngineInterface, wanted: '' | 'settings' | 'later'): Promise<void> {
+export async function show($: EngineInterface, wanted: View): Promise<void> {
   stopRecording()
   await change($, { view: wanted, menu: NO_MENU, choosing: '', notice: { id: '', text: '' } })
   // For all sessions, so that the bar looks the same in the one the person goes to.
@@ -119,11 +155,12 @@ async function offer($: EngineInterface, undo: Undo): Promise<void> {
 }
 
 export async function bringBack($: EngineInterface): Promise<void> {
-  const { id, dismissed, later } = (await values($)).undo
+  const { undo } = await values($)
   await change($, { undo: { id: '', title: '' } })
-  if (!id) return
-  await put($, 'dismissed', { [id]: dismissed })
-  await put($, 'later', { [id]: later })
+  if (!undo.id) return
+  const all = [undo, ...(undo.also ?? [])]
+  await put($, 'dismissed', Object.fromEntries(all.map(u => [u.id, u.dismissed])))
+  await put($, 'later', Object.fromEntries(all.map(u => [u.id, u.later])))
   await draw($)
 }
 
@@ -134,21 +171,29 @@ async function kept($: EngineInterface, id: string, title: string): Promise<Undo
   return { id, title, dismissed, later }
 }
 
-// Takes one off the bar: for good, or for later, where it comes back at `due` if that is given.
-export async function dismiss($: EngineInterface, n: Note, how: Exit = 'close', due?: number): Promise<void> {
-  const undo = await kept($, n.id, n.title)
-  await change($, { choosing: '', notice: { id: '', text: '' } })
-  await leave($, [n.id], how)
+// Takes these off the bar: for good, or for later, where they come back at `due` if that is given.
+export async function dismiss($: EngineInterface, some: Note[], how: Exit = 'close', due?: number): Promise<void> {
+  const ids = some.map(n => n.id)
+  const [first, ...also] = await Promise.all(some.map(n => kept($, n.id, n.title)))
+  if (!first) return
+  await change($, { choosing: '', picked: [], notice: { id: '', text: '' } })
+  await leave($, ids, how)
   const isLater = how === 'later'
-  const entry = { title: n.title, project: n.project, text: [n.pause && 'paused', n.detail].filter(Boolean).join(' | '), at: await $.clock.now(), kind: n.kind === 'ask' ? ('ask' as const) : ('done' as const), due }
-  await put($, 'later', { [n.id]: isLater ? entry : undefined })
-  await change($, { notes: (await values($)).notes.filter(l => l.id !== n.id) })
-  await stay($, [n.id])
+  const now = await $.clock.now()
+  const entryOf = (n: Note) => ({ title: n.title, project: n.project, text: [n.pause && 'paused', n.detail].filter(Boolean).join(' | '), at: now, kind: n.kind === 'ask' ? ('ask' as const) : ('done' as const), due })
+  await put($, 'later', Object.fromEntries(some.map(n => [n.id, isLater ? entryOf(n) : undefined])))
+  await change($, { notes: (await values($)).notes.filter(l => !ids.includes(l.id)) })
+  await stay($, ids)
   if (!isLater) {
-    await put($, 'dismissed', { [n.id]: n.at })
-    await offer($, undo)
+    await put($, 'dismissed', Object.fromEntries(some.map(n => [n.id, n.at])))
+    await offer($, { ...first, also })
   }
   await draw($)
+}
+
+// Ticks or unticks these, to remove several at once.
+export async function tick($: EngineInterface, ids: string[]): Promise<void> {
+  await change($, { picked: ids })
 }
 
 // Opens or closes the choice of a time for this one.

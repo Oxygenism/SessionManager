@@ -24,4 +24,24 @@ export const CHROME_LOGO = svg(14, `${third('#ea4335', 0)}${third('#fbbc04', 120
 const chevron = (path: string) => svg(14, `<path d="${path}" fill="none" stroke="${GRAY}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>`)
 export const DOWN = chevron('M-4-2 0 2 4-2')
 export const RIGHT = chevron('M-2-4 2 0-2 4')
+export const swatch = (color: string) => svg(14, `<circle r="5.5" fill="${color}"/>`)
+export const PLUS = svg(14, `<path d="M-5 0H5M0-5V5" stroke="${GRAY}" stroke-width="1.4" stroke-linecap="round"/>`)
 export const LINK = svg(14, `<path d="M-1-5.5H-4A1.5 1.5 0 0 0-5.5-4V4A1.5 1.5 0 0 0-4 5.5H4A1.5 1.5 0 0 0 5.5 4V1M2-5.5H5.5V-2M5.2-5.2-.5 .5" fill="none" stroke="${GRAY}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>`)
+// Behind a whole row. The app makes these as wide and high as the box they are in, so all sizes in them are parts of that. The
+// corners are those of the app's round boxes: 12 pixels, as measured.
+// `glow` goes up and down like a light on a dimmer. In `circle` a line goes round along the edge. The last alert is the brightest
+// and the fastest.
+const behind = (css: string, still: string, body: string) =>
+  `<svg xmlns="http://www.w3.org/2000/svg"><style>${css}@media(prefers-reduced-motion:reduce){*{animation:none!important}${still}}</style>${body}</svg>`
+export const glow = (color: string, isLast: boolean, isStill: boolean) =>
+  behind(
+    `rect{opacity:${isLast ? 0.2 : 0.1}${isStill ? '' : `;animation:dim ${isLast ? 1.6 : 3.2}s ease-in-out infinite alternate`}}@keyframes dim{from{opacity:.04}to{opacity:${isLast ? 0.26 : 0.15}}}`,
+    '',
+    `<rect width="100%" height="100%" rx="12" fill="${color}"/>`,
+  )
+export const circle = (color: string, isLast: boolean, isStill: boolean) =>
+  behind(
+    `rect{x:1px;y:1px;width:calc(100% - 2px);height:calc(100% - 2px);rx:11px;fill:none;stroke:${color};stroke-width:2px}.all{opacity:.25}.run{opacity:${isLast ? 1 : 0.55}${isStill ? '' : `;stroke-linecap:round;stroke-dasharray:22 78;animation:run ${isLast ? 3.5 : 8}s linear infinite`}}@keyframes run{to{stroke-dashoffset:-100}}`,
+    '.run{stroke-dasharray:none}',
+    '<rect class="all"/><rect class="run" pathLength="100"/>',
+  )

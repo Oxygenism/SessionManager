@@ -1,9 +1,9 @@
-import type { Body, Feature, Kind, Later, Note, Pause } from '../types'
+import type { Body, Feature, Kind, Later, Note, Pause, Places } from '../types'
 import { robotsOf } from './robots'
 import type { Robot, RobotKind } from './robots'
 
 // What the desktop app's own record of a session says (claude-code-sessions/**/local_<id>.json).
-export type App = { mtime: number; title: string; project: string; edge: number; ask: number; isBlocked: boolean; isArchived: boolean; question: string; summary: string; parent?: string }
+export type App = { mtime: number; title: string; project: string; folder?: string; edge: number; ask: number; isBlocked: boolean; isArchived: boolean; question: string; summary: string; parent?: string; born?: number }
 // What the running process of a session says (~/.claude/sessions/<pid>.json).
 export type Proc = { mtime: number; host: string; status: string; at: number; prompted: number; waitingFor: string }
 export type Scan = { at: number; since: number; apps: Record<string, App>; procs: Record<string, Proc>; jobs?: string[]; tidied?: number }
@@ -125,13 +125,48 @@ export function duration(ms: number): string {
   return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`
 }
 
+// The project folder of a session, from the app's record. The app gives a worktree a name of its own: it belongs to the folder
+// it was made from. '' without a folder.
+export function homeFrom(d: any): string {
+  const cwd = str(d.cwd)
+  const from = str(d.worktreeOf) || (str(d.worktreePath) ? str(d.originCwd) : '') || cwd
+  return cwd.split('/').pop()!.startsWith('scratch-') ? '' : from.replace(/\/\.claude\/worktrees\/.*$/, '')
+}
+
+export const nameOfFolder = (path: string, places: Places = {}) => places[path] ?? (path.split('/').pop() || 'No folder')
+
+// By name, and no folder last.
+export const byName = (places: Places) => (a: string, b: string) =>
+  Number(!a) - Number(!b) || nameOfFolder(a, places).localeCompare(nameOfFolder(b, places)) || a.localeCompare(b)
+
+// The project folders of these sessions and of the environments: first those that were put in an order, then the others by name.
+// '' is no folder.
+export function foldersFrom(apps: App[], order: string[], places: Places): string[] {
+  const all = [...new Set(['', ...Object.keys(places), ...apps.map(a => a.folder ?? '')])].sort(byName(places))
+  return [...order.filter(f => all.includes(f)), ...all.filter(f => !order.includes(f))]
+}
+
+// The environments in what the app answers: some text, and then JSON. Undefined if it is something else.
+// shortcut: one per folder. The app's link takes only a folder, and then picks the environment that was used last there.
+export function placesFrom(answer: string): Places | undefined {
+  try {
+    const { presets } = JSON.parse(answer.slice(answer.search(/^\{/m)))
+    const places: Places = {}
+    for (const { name, kind, where } of presets) if (kind === 'local' && str(name) && str(where).startsWith('/')) places[where] ??= name
+    return places
+  } catch {
+    return undefined
+  }
+}
+
 export function appFrom(json: string, mtime: number): App {
   const d = JSON.parse(json)
-  const folder = str(d.cwd).split('/').pop() ?? ''
+  const folder = homeFrom(d)
   return {
     mtime,
     title: str(d.title) || 'Untitled session',
-    project: folder.startsWith('scratch-') ? '' : folder,
+    project: folder && nameOfFolder(folder),
+    folder,
     edge: num(d.lastTurnEdgeAt),
     ask: d.standingAsk ? num(d.standingAsk.at) || num(d.lastTurnEdgeAt) : 0,
     isBlocked: d.postTurnSummary?.status_category === 'blocked' && Boolean(d.postTurnSummary.needs_action),
@@ -139,6 +174,7 @@ export function appFrom(json: string, mtime: number): App {
     question: line(d.postTurnSummary?.needs_action),
     summary: line(d.postTurnSummary?.status_detail),
     parent: str(d.spawnedFrom?.sessionId),
+    born: num(d.createdAt),
   }
 }
 
@@ -186,7 +222,7 @@ export function notesFrom(scan: Scan, cleared: Cleared, turns: Turns, me: string
     const question = proc?.status === 'waiting' ? proc.waitingFor : app.question || app.summary
     notes.push({ id, title, project, kind, at, step: '', body: 'default', detail: kind === 'ask' ? question : app.summary, isBackground: false, isCurrent, canPause: false, isPermission: proc?.status === 'waiting' && /permission|sandbox/.test(proc.waitingFor) })
   }
-  for (const n of notes) n.parent = scan.apps[n.id]?.parent
+  for (const n of notes) Object.assign(n, { parent: scan.apps[n.id]?.parent, born: scan.apps[n.id]?.born })
   return sorted(notes)
 }
 
@@ -251,6 +287,9 @@ export function soundFor(old: Scan, next: Scan, cleared: Cleared, hidden: Featur
   const fresh = settled(next).filter(n => !hidden.includes(n.kind as Feature) && n.at > (before.get(n.id) ?? 0) + 30_000)
   return fresh.some(n => n.kind === 'ask') ? 'ask' : fresh.length > 0 ? 'done' : undefined
 }
+
+// Whether it alerted and was not opened since. `looked`: when each session was last on screen. `floor`: what is older does not count.
+export const isUnseen = (n: Note, looked: Record<string, number>, floor: number) => (n.kind === 'ask' || n.kind === 'done') && !n.isStopped && n.at > Math.max(floor, looked[n.id] ?? 0)
 
 // A second sound, once: for a question that has waited this long, and for one that comes back from the list for later.
 export function reminderFor(before: number, next: Scan, later: Later, cleared: Cleared, hidden: Feature[], pauses: Pauses, wait: number): 'ask' | undefined {

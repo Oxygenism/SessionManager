@@ -1,18 +1,20 @@
 import type { Elements, EngineInterface, Register } from 'claude-code'
 
-import type { Feature, Item, Later, Menu, Note, Notice, Options, Pause, Undo } from '../types'
-import { ask, bringBack, choose, dismiss, flip, fold, forget, open, pick, remind, setOption, record, show, showTab, toggle, typed } from './actions'
-import { CHROME_LOGO, CLOCK, CLOCK_DOT, COG, CROSS, DOWN, LINK, OFF, ON, PAUSE, PLAY, RIGHT, STOP } from './icons'
+import type { Feature, Item, Later, Menu, Note, Notice, Options, Pause, Places, Undo, View } from '../types'
+import { ask, bringBack, choose, colorFolder, dismiss, flip, fold, forget, open, orderFolders, pick, remind, setOption, record, show, showTab, startIn, tick, toggle, typed, sortBy } from './actions'
+import { PALETTE, colorsOf, paintOf } from './colors'
+import type { Paint } from './colors'
+import { circle, glow, CHROME_LOGO, CLOCK, CLOCK_DOT, COG, CROSS, DOWN, LINK, OFF, ON, PAUSE, PLAY, PLUS, RIGHT, STOP, swatch } from './icons'
 import { BACKGROUND, MARKS, STILL } from './marks'
 import { NO_MENU, act, openMenu, rename } from './menu'
-import { treeFrom } from './notes'
+import { byName, homeFrom, nameOfFolder, treeFrom } from './notes'
 import { choicesAt, whenOf, shownAs } from './options'
 import { ROBOTS, dotsAgain, labelOf, leaving, robot } from './robots'
 import { change, values } from './state'
 
 type Ui = Pick<Elements['desktop'], 'Box' | 'Button' | 'Client' | 'Input' | 'Select' | 'Svg' | 'Text'>
 // What every part of the bar is drawn from.
-type Look = { ui: Ui; list: Note[]; hidden: Feature[]; shut: string[]; later: number; columns: number; now: number; choosing: string; told: Notice; undo: Undo; byProject: boolean; menu: Menu; max: number }
+type Look = { ui: Ui; list: Note[]; hidden: Feature[]; shut: string[]; later: number; columns: number; now: number; choosing: string; told: Notice; undo: Undo; byProject: boolean; menu: Menu; max: number; picked?: string[]; folders: string[]; places: Places; ignored: string[]; keepOrder: boolean; alert: Options['alert']; paint: Paint; here?: string }
 type Row = { n: Note; kids: Note[]; isKid: boolean }
 type Drawn = ReturnType<typeof h> | false | Drawn[]
 
@@ -125,6 +127,28 @@ function mark({ ui: { Box, Svg, Text }, hidden }: Look, n: Note) {
   )
 }
 
+// Lies over a row, exactly as a block of color with one row does: that is 3 pixels higher, and half a character and a pixel wider.
+// See `tinted`. Compact rows touch: there two of these share the line between them.
+const edgeOf = (hidden: Feature[]) => {
+  const over = hidden.includes('line') ? -0.05 : -0.15
+  return { position: 'absolute', top: over, bottom: over, left: -0.615, right: -0.615 } as const
+}
+
+// What marks the row of a session that alerted, until it is opened. The last one stands out the most. Each row has its own, also in a
+// block of color. In a frame, as `mark` is.
+function lightOf({ ui: { Box, Svg }, list, hidden, alert, paint }: Look, n: Note) {
+  const isMarked = (one: Note) => one.isUnseen && !one.exit
+  if (!isMarked(n) || alert === 'off') return false
+  const isLast = !list.some(other => isMarked(other) && other.at > n.at)
+  const isStill = hidden.includes('motion')
+  return (
+    <Box {...edgeOf(hidden)} flexDirection="row" alignItems="stretch">
+      {/* Wider than any bar: the app makes it as wide as this box. */}
+      <Svg source={alert === 'pulse' ? glow(n.kind === 'ask' ? '#ff8a00' : '#3f9e63', isLast, isStill) : circle(paint.line(n.project) ?? '#808080', isLast, isStill)} alt={isLast ? 'Alerted last' : 'Not opened yet'} width={4000} isInteractive />
+    </Box>
+  )
+}
+
 function chromeButton($: EngineInterface, { ui: { Box, Button, Svg }, hidden }: Look, n: Note) {
   return (
     n.isChrome &&
@@ -195,8 +219,85 @@ function check({ Box, Button, Svg, Text }: Ui, key: string, label: string, isOn:
   )
 }
 
-function settingsView($: EngineInterface, ui: Ui, hidden: Feature[], options: Options, isRecording: boolean) {
+// Which parts get the color of their folder, and which color each folder has.
+function colorSettings($: EngineInterface, ui: Ui, options: Options, folders: string[], places: Places, choosing: string, told: Notice) {
+  const { Box, Input, Select, Svg, Text } = ui
+  const colors = colorsOf(folders, options.folderColors)
+  return (
+    <Box flexDirection="column" gap="sm">
+      {optionRow(ui, 'Mark new alerts', (
+        <Select
+          key="alert"
+          value={options.alert}
+          options={[{ value: 'circle', label: 'Circling line' }, { value: 'pulse', label: 'Pulse' }, { value: 'off', label: 'Off' }]}
+          onSelect={v => setOption($, { alert: v === 'pulse' || v === 'off' ? v : 'circle' })}
+        />
+      ))}
+      {check(ui, 'show-colorBy', `Color by ${options.sortBy}`, options.colorBy, () => setOption($, { colorBy: !options.colorBy }))}
+      {options.colorBy && <Box flexDirection="row" flexWrap="wrap" columnGap={3} rowGap="xs">
+        {check(ui, 'show-colorHeader', options.byProject ? 'Header' : 'Header (with Group by project on)', options.colorHeader, () => setOption($, { colorHeader: !options.colorHeader }))}
+        {check(ui, 'show-colorRows', 'Session background', options.colorRows, () => setOption($, { colorRows: !options.colorRows }))}
+        {check(ui, 'show-colorPills', 'New chat buttons', options.colorPills, () => setOption($, { colorPills: !options.colorPills }))}
+      </Box>}
+      {options.colorBy && <Box flexDirection="row" flexWrap="wrap" columnGap={3} rowGap="xs">
+        {[...folders].sort(byName(places)).map(folder => {
+          const id = `color:${folder}`
+          const chosen = options.folderColors[folder]
+          const color = colors[folder]
+          const isOwn = chosen && !PALETTE.some(([, hex]) => hex === chosen)
+          return (
+            <Box flexDirection="row" alignItems="center" gap="sm" minWidth={40}>
+              <Box width={2} flexShrink={0}>
+                {color && <Svg source={swatch(color)} alt="" width={14} height={14} />}
+              </Box>
+              <Box width={20} flexShrink={0}>
+                <Text wrap="truncate-end">{nameOfFolder(folder, places)}</Text>
+              </Box>
+              <Select
+                key={id}
+                value={choosing === id ? 'own' : (chosen ?? '')}
+                options={[{ value: '', label: folder ? 'Automatic' : 'None' }, ...PALETTE.map(([label, value]) => ({ value, label })), ...(isOwn ? [{ value: chosen, label: chosen }] : []), { value: 'own', label: 'Hex color…' }]}
+                onSelect={v => (v === 'own' ? choose($, id) : colorFolder($, folder, v))}
+              />
+              {choosing === id && <Input key={`hex-${folder}`} placeholder="#3b82f6" value={color ?? ''} submitLabel="Set" onSubmit={text => colorFolder($, folder, text.trim() || '?')} />}
+              {told.id === id && <Text color="warning">{told.text}</Text>}
+            </Box>
+          )
+        })}
+      </Box>}
+    </Box>
+  )
+}
+
+// What counts as a project, in which order they are, and which are ignored.
+function projectSettings($: EngineInterface, ui: Ui, options: Options, folders: string[], places: Places, told: Notice) {
+  const { Box, Button, Client, Select, Text } = ui
+  const { pills } = paintOf(options, folders, places)
+  const itemOf = (id: string) => ({ id, name: nameOfFolder(id, places), color: pills(id) ?? '' })
+  const offered = offeredOf(folders, places)
+  return (
+    <Box flexDirection="column" gap="sm">
+      {optionRow(ui, 'Headers, colors and new chats by', (
+        <Box flexDirection="row" alignItems="center" gap="sm">
+          <Select key="sortBy" value={options.sortBy} options={[{ value: 'folder', label: 'Folder' }, { value: 'environment', label: 'Environment' }]} onSelect={v => sortBy($, v)} />
+          {told.id === 'sortBy' && <Text color="warning">{told.text}</Text>}
+        </Box>
+      ))}
+      {check(ui, 'show-keepOrder', 'Keep sessions in the order below', options.keepOrder, () => setOption($, { keepOrder: !options.keepOrder }))}
+      <Box flexDirection="row" alignItems="center" gap="sm">
+        <Text dimColor size="footnote">
+          Order: drag them
+        </Text>
+        {options.folderOrder.length > 0 && <Button key="order-reset" plain label="Sort by name" onPress={() => setOption($, { folderOrder: [] })} />}
+      </Box>
+      <Client key="order" module="./sort.tsx" props={{ items: offered.filter(f => !options.ignored.includes(f)).map(itemOf), ignored: offered.filter(f => options.ignored.includes(f)).map(itemOf) }} width="100%" />
+    </Box>
+  )
+}
+
+function settingsView($: EngineInterface, ui: Ui, at: View, hidden: Feature[], options: Options, folders: string[], places: Places, choosing: string, told: Notice) {
   const { Box, Button, Select, Text } = ui
+  const isRecording = choosing === 'shortcut'
   const choice = (key: 'pauseAt' | 'remindAfter' | 'shown', values: number[], unit: string, none = 'Off') => (
     <Select
       key={key}
@@ -205,44 +306,60 @@ function settingsView($: EngineInterface, ui: Ui, hidden: Feature[], options: Op
       onSelect={v => setOption($, { [key]: Number(v) })}
     />
   )
+  const pages: [View, string][] = [['settings', 'General'], ['projects', 'Projects'], ['colors', 'Colors']]
   return (
     <Box flexDirection="column" gap="sm">
-      <Box flexDirection="row" alignItems="center">
+      <Box flexDirection="row" alignItems="center" gap="md">
         <Text weight="semibold">Settings</Text>
+        {pages.map(([p, label]) => (
+          <Button key={`page-${p}`} plain dimColor={p !== at} label={p === at ? `${label}, open` : label} onPress={() => show($, p)}>
+            <Text dimColor={p !== at} underline={p === at}>
+              {label}
+            </Text>
+          </Button>
+        ))}
         <Box flexGrow={1} />
         {/* Not the key of the cog: the app would hand the focus over to that one, with a ring around it. */}
         <Button key="settings-done" plain label="Done" onPress={() => show($, '')} />
       </Box>
-      <Box flexDirection="row" flexWrap="wrap" columnGap={5} rowGap="sm">
-        {SETTINGS.map(([title, features]) => (
-          <Box flexDirection="column" gap="xs">
-            <Text dimColor size="footnote">
-              {title}
-            </Text>
-            {features.map(([feature, label]) => check(ui, `show-${feature}`, label, !hidden.includes(feature), () => flip($, feature)))}
-            {title === 'Details' && check(ui, 'show-byProject', 'Group by project', options.byProject, () => setOption($, { byProject: !options.byProject }))}
-          </Box>
-        ))}
-      </Box>
-      <Box flexDirection="column" gap="md">
-        <Text dimColor size="footnote">
-          Behavior
-        </Text>
-        {optionRow(ui, 'Sessions shown at once', choice('shown', [2, 3, 4, 5, 6, 8, 10], '', 'All'))}
-        {optionRow(ui, 'Pause all near the 5-hour limit', choice('pauseAt', [80, 85, 90, 95], '%'))}
-        {optionRow(ui, 'Stuck and waiting reminders', choice('remindAfter', [5, 10, 15, 30, 60], ' min'))}
-        {optionRow(ui, 'Shortcut to the next session', isRecording ? (
-          <Box flexDirection="row" alignItems="center" gap="sm">
-            <Text>Press the keys…</Text>
-            <Button key="shortcut" plain dimColor label="Cancel" onPress={() => record($)} />
-          </Box>
-        ) : (
-          <Box flexDirection="row" alignItems="center" gap="sm">
-            <Button key="shortcut" label={options.shortcut ? shownAs(options.shortcut) : 'Choose keys'} onPress={() => record($)} />
-            {options.shortcut !== '' && <Button key="shortcut-off" plain dimColor label="Turn off" onPress={() => setOption($, { shortcut: '' })} />}
-          </Box>
-        ))}
-      </Box>
+      {at === 'projects' && projectSettings($, ui, options, folders, places, told)}
+      {at === 'colors' && colorSettings($, ui, options, offeredOf(folders, places).filter(f => !options.ignored.includes(f)), places, choosing, told)}
+      {at === 'settings' && (
+        <Box flexDirection="row" flexWrap="wrap" columnGap={5} rowGap="sm">
+          {SETTINGS.map(([title, features]) => (
+            <Box flexDirection="column" gap="xs">
+              <Text dimColor size="footnote">
+                {title}
+              </Text>
+              {features.map(([feature, label]) => check(ui, `show-${feature}`, label, !hidden.includes(feature), () => flip($, feature)))}
+              {title === 'Details' && check(ui, 'show-byProject', 'Group by project', options.byProject, () => setOption($, { byProject: !options.byProject }))}
+              {title === 'Controls' && check(ui, 'show-select', 'Select several', options.select, () => setOption($, { select: !options.select }))}
+              {title === 'Controls' && check(ui, 'show-newChat', 'New chat buttons', options.newChat, () => setOption($, { newChat: !options.newChat }))}
+            </Box>
+          ))}
+        </Box>
+      )}
+      {at === 'settings' && (
+        <Box flexDirection="column" gap="sm">
+          <Text dimColor size="footnote">
+            Behavior
+          </Text>
+          {optionRow(ui, 'Sessions shown at once', choice('shown', [2, 3, 4, 5, 6, 8, 10], '', 'All'))}
+          {optionRow(ui, 'Pause all near the 5-hour limit', choice('pauseAt', [80, 85, 90, 95], '%'))}
+          {optionRow(ui, 'Stuck and waiting reminders', choice('remindAfter', [5, 10, 15, 30, 60], ' min'))}
+          {optionRow(ui, 'Shortcut to the next session', isRecording ? (
+            <Box flexDirection="row" alignItems="center" gap="sm">
+              <Text>Press the keys…</Text>
+              <Button key="shortcut" plain dimColor label="Cancel" onPress={() => record($)} />
+            </Box>
+          ) : (
+            <Box flexDirection="row" alignItems="center" gap="sm">
+              <Button key="shortcut" label={options.shortcut ? shownAs(options.shortcut) : 'Choose keys'} onPress={() => record($)} />
+              {options.shortcut !== '' && <Button key="shortcut-off" plain dimColor label="Turn off" onPress={() => setOption($, { shortcut: '' })} />}
+            </Box>
+          ))}
+        </Box>
+      )}
     </Box>
   )
 }
@@ -250,9 +367,10 @@ function settingsView($: EngineInterface, ui: Ui, hidden: Feature[], options: Op
 // A row that is one button as a whole, with smaller ones on its right end. `content` leaves room for those.
 // `mark` shows through the button from below. The app only stacks a Box over what came before if that has an absolute one in
 // it, so the one for the tools is there even without any.
-function wideRow({ Box, Button }: Ui, key: string, label: string, onPress: () => unknown, content: Drawn, tools: Drawn, mark: Drawn = false, press: Drawn = false) {
+function wideRow({ Box, Button }: Ui, key: string, label: string, onPress: () => unknown, content: Drawn, tools: Drawn, mark: Drawn = false, press: Drawn = false, light: Drawn = false) {
   return (
     <Box flexDirection="column">
+      {light}
       <Box position="absolute" top={0} bottom={0} left={0} flexDirection="row" alignItems="center">
         {mark}
       </Box>
@@ -305,34 +423,165 @@ function chooser($: EngineInterface, { Box, Button, Input, Text }: Ui, id: strin
 function undoLine($: EngineInterface, { Box, Button, Text }: Ui, undo: Undo) {
   return (
     <Box flexDirection="row" alignItems="center" gap={1}>
-      <Text dimColor>{`Removed “${cut(undo.title, 32)}”`}</Text>
+      <Text dimColor>{undo.also?.length ? `Removed ${undo.also.length + 1} sessions` : `Removed “${cut(undo.title, 32)}”`}</Text>
       <Button key="undo" plain label="Undo" onPress={() => bringBack($)} />
     </Box>
   )
 }
 
+// What to do with the sessions that are ticked.
+function pickedLine($: EngineInterface, { ui: { Box, Button, Text }, list }: Look, chosen: Note[]) {
+  const all = list.filter(isClearable)
+  return (
+    <Box flexDirection="row" alignItems="center" gap={1}>
+      <Text dimColor>{`${chosen.length} selected`}</Text>
+      <Button key="picked-remove" label="Remove" onPress={() => dismiss($, chosen)} />
+      {chosen.length < all.length && <Button key="picked-all" plain label="Select all" onPress={() => tick($, all.map(n => n.id))} />}
+      <Button key="picked-none" plain dimColor label="Cancel" onPress={() => tick($, [])} />
+    </Box>
+  )
+}
+
+// How high the button of a folder is, in lines.
+const PILL = 1.1
+
+const pillOf = (color?: string) =>
+  ({ borderStyle: 'round', borderColor: color ?? 'inactive', backgroundColor: color && `${color}40`, height: PILL, paddingX: 1, paddingY: 0, flexDirection: 'row', alignItems: 'center', gap: 'xs' }) as const
+
+// Rows on a light tint of their folder's color, if it has one. Those of one project that follow each other share one block. `cut`:
+// whether the block of the first one goes on from above, and that of the last one below. It has no round corners there.
+function tinted<T>({ Box }: Ui, colorOf: Paint['rows'], rows: T[], projectOf: (row: T) => string, gap: 0 | 'sm', each: (row: T) => Drawn, cut = { top: false, bottom: false }): Drawn[] {
+  const blocks: T[][] = []
+  for (const row of rows) {
+    const last = blocks.at(-1)
+    if (last && projectOf(last[0]!) === projectOf(row)) last.push(row)
+    else blocks.push([row])
+  }
+  return blocks.map((block, i) => {
+    const color = colorOf(projectOf(block[0]!))
+    if (!color) return block.map(each)
+    const isFromAbove = cut.top && i === 0
+    const isGoingOn = cut.bottom && i === blocks.length - 1
+    // Only a Box with a border has round corners, so this one is there but cannot be seen.
+    const drawn = (
+      <Box
+        flexDirection="column"
+        flexShrink={0}
+        gap={gap}
+        borderStyle="round"
+        borderColor="#00000000"
+        backgroundColor={`${color}1f`}
+        paddingX={0.5}
+        paddingTop={isFromAbove ? 2 : 0.2}
+        marginTop={isFromAbove ? -2 : 0}
+        paddingBottom={isGoingOn ? 2 : 0.2}
+        marginBottom={isGoingOn ? -2 : 0}
+      >
+        {/* The space between two rows, also between the last one above and the first one here. */}
+        {isFromAbove && <Box />}
+        {block.map(each)}
+      </Box>
+    )
+    // The round corners stick out of this one, and are cut off.
+    return isFromAbove || isGoingOn ? (
+      <Box flexDirection="column" flexShrink={0} overflow="hidden">
+        {drawn}
+      </Box>
+    ) : (
+      drawn
+    )
+  })
+}
+
+// The name over the sessions of a project. It starts a chat there, unless two folders have that name.
+function heading($: EngineInterface, { Box, Button, Svg, Text }: Ui, project: string, folders: string[], places: Places, gap: 0 | 'sm', color?: string) {
+  const name = (
+    <Text dimColor={!color} size="footnote" weight="semibold">
+      {project}
+    </Text>
+  )
+  const [folder, other] = folders.filter(f => nameOfFolder(f, places) === project)
+  const isPlain = folder === undefined || other !== undefined
+  const content = color ? (
+    <Box {...pillOf(color)}>
+      {name}
+      {!isPlain && <Svg source={PLUS} alt="" width={14} height={14} />}
+    </Box>
+  ) : (
+    <Box flexDirection="row" alignItems="center" gap="xs">
+      {name}
+      {!isPlain && <Svg source={PLUS} alt="" width={14} height={14} />}
+    </Box>
+  )
+  // Closer to its own rows than to those of the project above.
+  const near = color && gap === 0 ? 0 : -0.5
+  if (isPlain) return color ? <Box flexDirection="row" marginBottom={near}>{content}</Box> : name
+  // A button is a whole line high, more than this small text: without the margin the rows are too far below it.
+  return (
+    <Box flexDirection="row" marginBottom={near}>
+      <Button key={`new-${folder}`} plain label={`New chat in ${project}`} onPress={() => startIn($, folder)}>
+        {content}
+      </Button>
+    </Box>
+  )
+}
+
+// What there is a button for: every folder, or only the environments. No folder is always there.
+const offeredOf = (folders: string[], places: Places) => (Object.keys(places).length > 0 ? folders.filter(f => f === '' || places[f]) : folders)
+
+// Sorts sessions by project as the person ordered those, and the ignored ones last.
+function inOrder<T>(rows: T[], homeOf: (row: T) => string, { folders, places, ignored }: Pick<Look, 'folders' | 'places' | 'ignored'>): T[] {
+  const names = [...folders.filter(f => !ignored.includes(f)), ...folders.filter(f => ignored.includes(f))].map(f => nameOfFolder(f, places))
+  const at = (row: T) => (names.indexOf(homeOf(row)) + names.length + 1) % (names.length + 1)
+  return [...rows].sort((a, b) => at(a) - at(b))
+}
+
+// A button for each folder, to start a chat in. The one of this session comes first. The row scrolls sideways.
+function folderRow($: EngineInterface, { ui: { Box, Button, Svg, Text }, folders: all, places, ignored, paint, here }: Look) {
+  const folders = offeredOf(all, places).filter(f => !ignored.includes(f))
+  const pill = (key: string, folder: string) => (
+    <Button key={key} plain label={`New chat in ${nameOfFolder(folder, places)}`} onPress={() => startIn($, folder)}>
+      <Box {...pillOf(paint.pills(folder))}>
+        <Text size="caption">{nameOfFolder(folder, places)}</Text>
+        <Svg source={PLUS} alt="" width={12} height={12} />
+      </Box>
+    </Button>
+  )
+  return (
+    // The scrollbar cannot be switched off: the padding pushes it below what the outer box shows.
+    <Box flexDirection="column" overflow="hidden" flexShrink={0} height={PILL}>
+      <Box key="folders" overflowX="scroll" flexShrink={0} paddingBottom={2}>
+        <Box flexDirection="row" alignItems="center" gap="xs">
+          {here !== undefined && pill('chat-here', here)}
+          {here !== undefined && folders.length > 0 && <Text dimColor>|</Text>}
+          {folders.map(f => pill(`chat-${f}`, f))}
+        </Box>
+      </Box>
+    </Box>
+  )
+}
+
 // Rows under the name of their project. They are sorted, so the project of the first one comes first.
-function perProject<T>({ Box, Text }: Ui, rows: T[], projectOf: (row: T) => string, gap: 0 | 'sm', draw: (some: T[]) => Drawn[], above?: string) {
+function perProject<T>($: EngineInterface, ui: Ui, { folders, places, paint }: Pick<Look, 'folders' | 'places' | 'paint'>, rows: T[], projectOf: (row: T) => string, gap: 0 | 'sm', draw: (some: T[]) => Drawn[], above?: string) {
+  const { Box } = ui
   // One that goes on where the part above ended needs no name again.
-  return [...new Set(rows.map(projectOf))].sort((a, b) => Number(b === above) - Number(a === above)).map(project => (
+  return [...new Set(rows.map(projectOf))].map(project => (
     <Box flexDirection="column" gap={gap}>
-      {project !== above && (
-        <Text dimColor size="footnote" weight="semibold">
-          {project}
-        </Text>
-      )}
+      {project !== above && heading($, ui, project, folders, places, gap, paint.header(project))}
       {draw(rows.filter(r => projectOf(r) === project))}
     </Box>
   ))
 }
 
-function laterView($: EngineInterface, ui: Ui, kept: Later, { now, choosing, told, undo, byProject }: Pick<Look, 'now' | 'choosing' | 'told' | 'undo' | 'byProject'>) {
+function laterView($: EngineInterface, ui: Ui, kept: Later, { now, choosing, told, undo, byProject, folders, places, ignored, keepOrder, paint }: Pick<Look, 'now' | 'choosing' | 'told' | 'undo' | 'byProject' | 'folders' | 'places' | 'ignored' | 'keepOrder' | 'paint'>) {
   const { Box, Button, Text } = ui
-  const entries = Object.entries(kept).sort(([, a], [, b]) => (a.due ?? Infinity) - (b.due ?? Infinity) || b.at - a.at)
+  const byDate = Object.entries(kept).sort(([, a], [, b]) => (a.due ?? Infinity) - (b.due ?? Infinity) || b.at - a.at)
+  const projectOf = ([, a]: (typeof byDate)[number]) => a.project || 'No folder'
+  // Without the names, the first to come back is what counts.
+  const entries = keepOrder && byProject ? inOrder(byDate, projectOf, { folders, places, ignored }) : byDate
   const day = (at: number) => new Date(at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
-  const projectOf = ([, a]: (typeof entries)[number]) => a.project || 'No folder'
   const draw = (some: typeof entries) =>
-    some.map(([id, a]) => [
+    tinted(ui, paint.rows, some, projectOf, 'sm', ([id, a]) => [
       wideRow(
         ui,
         `pick-${id}`,
@@ -364,7 +613,7 @@ function laterView($: EngineInterface, ui: Ui, kept: Later, { now, choosing, tol
         <Button key="later-done" plain label="Done" onPress={() => show($, '')} />
       </Box>
       {entries.length === 0 && <Text dimColor>Nothing to look at later</Text>}
-      {byProject ? perProject(ui, entries, projectOf, 'sm', draw) : draw(entries)}
+      {byProject ? perProject($, ui, { folders, places, paint }, entries, projectOf, 'sm', draw) : draw(entries)}
     </Box>
   )
 }
@@ -415,6 +664,8 @@ function shortBar($: EngineInterface, look: Look) {
             </Box>,
             false,
             mark(look, n),
+            false,
+            lightOf(look, n),
           )}
           {chromeButton($, look, n)}
         </Box>
@@ -426,9 +677,9 @@ function shortBar($: EngineInterface, look: Look) {
 }
 
 // Over the button of a row, which stays for the keyboard. It covers the button's own highlight, so it brings one.
-function pressLayer({ ui: { Box, Client }, menu }: Look, id: string) {
+function pressLayer({ ui: { Box, Client }, menu, hidden }: Look, id: string) {
   return (
-    <Box key={`over-${id}`} position="absolute" top={0} bottom={0} left={0} right={0} overflow="hidden" hover={{ backgroundColor: '#8080801a' }}>
+    <Box key={`over-${id}`} {...edgeOf(hidden)} paddingX={0} paddingY={0} overflow="hidden" borderStyle="round" borderColor="#00000000" hover={{ backgroundColor: '#8080801a' }}>
       {/* Higher than any row, and cut off by the Box: with "100%" the app makes it one line high, and nothing hears a click under that. */}
       <Client key={`press-${id}`} module="./press.tsx" props={{ id, isOpen: menu.id === id }} width="100%" height={3} />
     </Box>
@@ -442,6 +693,7 @@ function menuItems({ list, hidden, menu }: Look, n: Note): { items: Item[]; side
   const sub = (act: Menu['sub'], label: string, more: Partial<Item> = {}) => ({ act, label, note: '›', isOn: menu.sub === act, ...more })
   const items = [
     sub('open', 'Open in'),
+    sub('folder', 'Move to folder'),
     { act: 'rename', label: 'Rename' },
     line,
     { act: 'copy', label: 'Copy session ID' },
@@ -456,6 +708,10 @@ function menuItems({ list, hidden, menu }: Look, n: Note): { items: Item[]; side
   if (menu.sub === 'open') {
     const split = n.isCurrent ? [] : [{ act: 'split', label: 'Split view' }, line]
     return { items, side: [...split, ...(menu.apps ?? []).map(([label]) => ({ act: `app:${label}`, label }))], text: '' }
+  }
+  if (menu.sub === 'folder') {
+    const known = (menu.folders ?? []).map(path => ({ act: `in:${path}`, label: path.split('/').at(-1)!, note: cut(path.split('/').at(-2) ?? '', 14) }))
+    return { items, side: [...known, ...(known.length > 0 ? [line] : []), { act: 'pick', label: 'Other folder…' }], text: 'The app moves a session when a reply ends.' }
   }
   const none = 'There is no other session in the bar.'
   // shortcut: all of them, without a search field, add one once the list gets longer than the window.
@@ -511,7 +767,7 @@ function menuView($: EngineInterface, look: Look, n: Note) {
 }
 
 function rowView($: EngineInterface, look: Look, { n, kids, isKid }: Row) {
-  const { ui, hidden, columns } = look
+  const { ui, hidden, columns, picked } = look
   const { Box, Text } = ui
   const width = cellsOf(hidden)
   const line = lineOf(n, look)
@@ -519,8 +775,9 @@ function rowView($: EngineInterface, look: Look, { n, kids, isKid }: Row) {
     kids.length > 0 && foldButton($, look, n, kids),
     chromeButton($, look, n),
     ...control($, look, [n], n.id),
+    picked && isClearable(n) && iconButton(ui, `select-${n.id}`, picked.includes(n.id) ? 'Deselect' : 'Select', picked.includes(n.id) ? ON : OFF, () => tick($, picked.includes(n.id) ? picked.filter(id => id !== n.id) : [...picked, n.id])),
     canWait(n) && !hidden.includes('later') && iconButton(ui, `later-${n.id}`, 'Look at it later', CLOCK, () => choose($, n.id)),
-    isClearable(n) && iconButton(ui, `dismiss-${n.id}`, 'Remove', CROSS, () => dismiss($, n)),
+    isClearable(n) && iconButton(ui, `dismiss-${n.id}`, 'Remove', CROSS, () => dismiss($, [n])),
   ].filter(Boolean)
   // Those two are wider.
   const room = <Box width={TOOL * tools.length + (kids.length > 0 ? 1 : 0) + (n.isChrome ? 2 : 0)} flexShrink={0} />
@@ -567,6 +824,7 @@ function rowView($: EngineInterface, look: Look, { n, kids, isKid }: Row) {
       {mark(look, n)}
     </Box>,
     look.hidden.includes('menu') ? false : pressLayer(look, n.id),
+    lightOf(look, n),
   )
 }
 
@@ -574,35 +832,52 @@ function fullBar($: EngineInterface, look: Look, used: string) {
   const { ui, list, hidden, shut, max } = look
   const { Box, Text } = ui
   const groups = hidden.includes('tree') ? list.map(note => ({ note, kids: [] as Note[] })) : treeFrom(list)
-  const rows = groups.flatMap(({ note, kids }) => [{ n: note, kids, isKid: false, home: note.project }, ...(shut.includes(note.id) ? [] : kids.map(n => ({ n, kids: [], isKid: true, home: note.project })))])
+  // The project with the most urgent session comes first, unless they keep an order. In a project, the newest session does.
+  const homes = [...new Set((look.keepOrder ? inOrder(groups, g => g.note.project, look) : groups).map(g => g.note.project))]
+  const newest = (a: Note, b: Note) => (look.byProject ? (b.born ?? 0) - (a.born ?? 0) : 0)
+  groups.sort((a, b) => newest(a.note, b.note))
+  for (const { kids } of groups) kids.sort(newest)
+  const unsorted = groups.flatMap(({ note, kids }) => [{ n: note, kids, isKid: false, home: note.project }, ...(shut.includes(note.id) ? [] : kids.map(n => ({ n, kids: [], isKid: true, home: note.project })))])
+  const rows = look.keepOrder ? inOrder(unsorted, r => r.home, look) : unsorted
+  // By project before the list is cut in two, or a project in both parts is named twice.
+  if (look.byProject) rows.sort((a, b) => homes.indexOf(a.home) - homes.indexOf(b.home))
   const isOpen = (n: Note) => (look.menu.id === n.id && !hidden.includes('menu')) || (look.choosing === n.id && canWait(n))
-  const draw = (some: typeof rows) =>
-    some.map(row => [rowView($, look, row), look.menu.id === row.n.id && !hidden.includes('menu') && underRow(look, menuView($, look, row.n)), look.choosing === row.n.id && canWait(row.n) && underRow(look, chooser($, ui, row.n.id, look.now, look.told, due => dismiss($, row.n, 'later', due)))])
   const gap = hidden.includes('line') ? 0 : 'sm'
-  const part = (some: typeof rows, above?: string) => (look.byProject ? perProject(ui, some, r => r.home, gap, draw, above) : draw(some))
-  // The most urgent ones on top, whatever their project.
   const first = rows.slice(0, max || rows.length)
   const rest = rows.slice(first.length)
+  // One block of color that starts above the fold and goes on under it.
+  const isJoined = rest.length > 0 && rest[0]!.home === first.at(-1)!.home && look.paint.rows(rest[0]!.home) !== undefined
+  const draw = (some: typeof rows) =>
+    tinted(ui, look.paint.rows, some, r => r.home, gap, row => [rowView($, look, row), look.menu.id === row.n.id && !hidden.includes('menu') && underRow(look, menuView($, look, row.n)), look.choosing === row.n.id && canWait(row.n) && underRow(look, chooser($, ui, row.n.id, look.now, look.told, due => dismiss($, [row.n], 'later', due)))], { top: isJoined && some[0] === rest[0], bottom: isJoined && some.at(-1) === first.at(-1) })
+  const part = (some: typeof rows, above?: string) => (look.byProject ? perProject($, ui, look, some, r => r.home, gap, draw, above) : draw(some))
+  // One that went on in the meantime can't be removed any more.
+  const chosen = list.filter(n => look.picked?.includes(n.id) && isClearable(n))
   const isWhole = rest.some(r => isOpen(r.n))
   return (
     <Box flexDirection="column" gap={hidden.includes('line') ? 0 : 'sm'}>
       {/* On top: a long list scrolls, and takes everything under it out of sight. */}
       <Box flexDirection="row" alignItems="center">
-        {look.undo.id !== '' ? undoLine($, ui, look.undo) : <Text dimColor>{[list.length === 1 ? '1 session' : `${list.length} sessions`, used].filter(Boolean).join(' · ')}</Text>}
+        {look.undo.id !== '' ? undoLine($, ui, look.undo) : chosen.length > 0 ? pickedLine($, look, chosen) : <Text dimColor>{[list.length === 1 ? '1 session' : `${list.length} sessions`, used].filter(Boolean).join(' · ')}</Text>}
         <Box flexGrow={1} />
         {menu($, look, 'Minimize', true, control($, look, list, 'all', ' all'))}
       </Box>
-      {part(first)}
-      {/* The app scrolls the bar once what is in it is higher than the bar. So these take no room and stick out below, and the
-          ones above decide the height. An open menu needs that room. */}
-      {rest.length > 0 && (
-        <Box key="rest" flexDirection="column" height={isWhole ? undefined : 0}>
-          {/* The room the app keeps under the bar does not count for what sticks out. In half lines. */}
-          <Box flexDirection="column" flexShrink={0} gap={gap} paddingBottom={isWhole ? 0 : 1.4}>
-            {part(rest, [...new Set(first.map(r => r.home))].at(-1))}
-          </Box>
+      <Box flexDirection="column" gap={isJoined ? 0 : gap}>
+        <Box flexDirection="column" gap={gap}>
+          {part(first)}
         </Box>
-      )}
+        {/* The app scrolls the bar once what is in it is higher than the bar. So these take no room and stick out below, and the
+            ones above decide the height. An open menu needs that room. */}
+        {rest.length > 0 && (
+          <Box key="rest" flexDirection="column" height={isWhole ? undefined : 0}>
+            {/* The room the app keeps under the bar does not count for what sticks out. In half lines. */}
+            <Box flexDirection="column" flexShrink={0} gap={gap} paddingBottom={isWhole ? 0 : 1.4}>
+              {part(rest, first.at(-1)?.home)}
+              {look.here !== undefined && folderRow($, look)}
+            </Box>
+          </Box>
+        )}
+      </Box>
+      {rest.length === 0 && look.here !== undefined && folderRow($, look)}
     </Box>
   )
 }
@@ -615,7 +890,8 @@ export const bar: Register = on => {
     return next(e)
   })
   on('ui.message', { component: 'AbovePrompt' }, async ($, e, next) => {
-    const { id, isMenu, act: what } = (e.data ?? {}) as { id?: unknown; isMenu?: unknown; act?: unknown }
+    const { id, isMenu, act: what, order, ignored } = (e.data ?? {}) as { id?: unknown; isMenu?: unknown; act?: unknown; order?: unknown; ignored?: unknown }
+    if (Array.isArray(order) && Array.isArray(ignored)) await orderFolders($, order, ignored)
     if (typeof what === 'string') await act($, what, e.surface)
     const n = (await values($)).notes.find(n => n.id === id)
     if (n && isMenu === true) await openMenu($, n.id)
@@ -626,17 +902,18 @@ export const bar: Register = on => {
     return next(e)
   })
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    const { notes, isOpen, view, later, notice, folded, limit, off, options, choosing, undo, menu } = await values($)
+    const { notes, isOpen, view, later, notice, folded, limit, off, options, folders, places, choosing, picked, undo, menu } = await values($)
     const list = notes.filter(n => !off.includes(n.kind as Feature))
     const kept = off.includes('later') ? 0 : Object.keys(later).length
     // With everything switched off, an empty row stays where it can be switched on again. So does the way to the list for later.
     if (e.props.hasSurvey || (list.length === 0 && !isAllOff(off) && !view && kept === 0 && undo.id === '')) return next(e)
 
     const ui = $.ui.resolve(e as typeof e & { surface: 'desktop' })
-    if (view === 'settings') return settingsView($, ui, off, options, choosing === 'shortcut')
+    if (view === 'settings' || view === 'projects' || view === 'colors') return settingsView($, ui, view, off, options, folders, places, choosing, notice)
     const now = await $.clock.now()
-    if (view === 'later') return laterView($, ui, later, { now, choosing, told: notice, undo, byProject: options.byProject })
-    const look: Look = { now, choosing, told: notice, undo, menu, max: options.shown, byProject: options.byProject, ui, list, hidden: isDeaf ? [...off, 'menu'] : off, shut: folded, later: kept, columns: e.props.bodyColumns }
+    const paint = paintOf(options, folders, places)
+    if (view === 'later') return laterView($, ui, later, { now, choosing, told: notice, undo, byProject: options.byProject, folders, places, ignored: options.ignored, keepOrder: options.keepOrder, paint })
+    const look: Look = { now, choosing, told: notice, undo, menu, max: options.shown, picked: options.select ? picked : undefined, folders, places, ignored: options.ignored, keepOrder: options.keepOrder, alert: options.alert, paint, here: options.newChat ? homeFrom({ cwd: await $.session.cwd() }) : undefined, byProject: options.byProject, ui, list, hidden: isDeaf ? [...off, 'menu'] : off, shut: folded, later: kept, columns: e.props.bodyColumns }
     return isOpen && list.length > 0 ? fullBar($, look, off.includes('usage') ? '' : limit) : shortBar($, look)
   })
 }

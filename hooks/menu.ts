@@ -1,6 +1,7 @@
 import type { EngineInterface, RenderSurface } from 'claude-code'
 
 import type { Menu, Note } from '../types'
+import { type Scan, homeFrom } from './notes'
 import { change, values } from './state'
 import { appDir, draw, put, request, retitle } from './store'
 
@@ -46,20 +47,55 @@ async function openSub($: EngineInterface, menu: Menu, sub: Menu['sub']): Promis
   if (menu.sub === sub) return change($, { menu: { ...menu, sub: '' } })
   const found = sub === 'open' && !menu.apps ? await Promise.all(APPS.map(([, path]) => $.fs.exists(path))) : []
   const near = sub === 'send' ? await nearOf($, menu.id) : menu.near
-  await change($, { menu: { ...menu, sub, near, apps: menu.apps ?? APPS.filter((_, i) => found[i]) } })
+  const folders = sub === 'folder' ? await foldersOf($, menu.id) : menu.folders
+  await change($, { menu: { ...menu, sub, near, folders, apps: menu.apps ?? APPS.filter((_, i) => found[i]) } })
 }
 
 // The other sessions in the same project folder: findings of one project must not end up in another. By the whole path,
 // because two folders can have the same name. A worktree belongs to its project. '' for a session without a folder.
 async function nearOf($: EngineInterface, id: string): Promise<string[]> {
-  const homeOf = async (id: string): Promise<string | undefined> => {
-    const record = await recordOf($, id)
-    const cwd = String(record?.cwd ?? '')
-    return record && (cwd.split('/').pop()!.startsWith('scratch-') ? '' : cwd.replace(/\/\.claude\/worktrees\/.*$/, ''))
-  }
   const ids = (await values($)).notes.map(n => n.id).filter(o => o !== id)
-  const [home, ...homes] = await Promise.all([id, ...ids].map(homeOf))
+  const [home, ...homes] = await Promise.all([id, ...ids].map(id => homeOf($, id)))
   return ids.filter((_, i) => home !== undefined && homes[i] === home)
+}
+
+// The project folder of a session. Undefined if the app has no record of it.
+async function homeOf($: EngineInterface, id: string): Promise<string | undefined> {
+  const record = await recordOf($, id)
+  return record && homeFrom(record)
+}
+
+// The folders that the sessions of the last week work in, but not the one this session is in.
+async function foldersOf($: EngineInterface, id: string): Promise<string[]> {
+  const known = Object.keys(((await $.store.get('records')) as Scan | undefined)?.apps ?? {})
+  const [home, ...homes] = await Promise.all([id, ...known].map(id => homeOf($, id)))
+  const folders = [...new Set(homes)].filter((f): f is string => Boolean(f) && f !== home)
+  return folders.sort((a, b) => a.split('/').at(-1)!.localeCompare(b.split('/').at(-1)!))
+}
+
+// Whether the app was asked to move this session once its reply ends.
+export const moving = { isAsked: false }
+
+// Asks the app to move this session. It has no way to move another one, and waits for the end of a reply.
+export async function move($: EngineInterface, me: string, path: string): Promise<void> {
+  if (!(await run($, me, 'ccd_directory', 'change_directory', { path }))) return
+  moving.isAsked = true
+  await say($, me, `Moves to ${path.split('/').at(-1)} when a reply here ends`)
+}
+
+// Moves a session to a folder. Another one gets that asked by its own mod.
+async function moveTo($: EngineInterface, n: Note, path: string): Promise<void> {
+  if (n.isCurrent) return move($, n.id, path)
+  await change($, { menu: NO_MENU })
+  const isAsked = await request($, n.id, '', path)
+  await say($, n.id, isAsked ? `Asked to move to ${path.split('/').at(-1)}` : 'This session is not running. Send it a message first.')
+}
+
+// The folder the person picks in the window of macOS, if any.
+async function pickFolder($: EngineInterface): Promise<string> {
+  const script = 'POSIX path of (choose folder with prompt "Move this session to")'
+  const done = await $.process.run(['/usr/bin/osascript', '-e', 'activate', '-e', script], { timeoutMs: 300_000 }).catch(() => undefined)
+  return done?.exitCode === 0 ? done.stdout.trim().replace(/\/$/, '') : ''
 }
 
 // What the app keeps about a session.
@@ -159,7 +195,13 @@ export async function act($: EngineInterface, what: string, surface: RenderSurfa
   if (!n || what === 'close') return change($, { menu: NO_MENU })
   if (what === 'left') return change($, { menu: { ...menu, isLeft: true } })
   const [verb, rest] = [what.split(':')[0], what.slice(what.indexOf(':') + 1)]
-  if (verb === 'open' || verb === 'nest' || verb === 'send' || verb === 'rename' || verb === 'delete') return openSub($, menu, verb)
+  if (verb === 'open' || verb === 'folder' || verb === 'nest' || verb === 'send' || verb === 'rename' || verb === 'delete') return openSub($, menu, verb)
+  if (verb === 'in' && menu.folders?.includes(rest)) return moveTo($, n, rest)
+  if (verb === 'pick') {
+    await change($, { menu: NO_MENU })
+    const path = await pickFolder($)
+    return path ? moveTo($, n, path) : undefined
+  }
   if (verb === 'split') return void (await run($, n.id, 'ccd_window', 'open_session_in', { session_id: n.id, target: 'split' }))
   if (verb === 'archive') return void (await run($, n.id, 'ccd_session_mgmt', 'archive_session', { session_id: n.id, reason: 'Archived from the notification bar' }))
   if (verb === 'copy') return copyId($, n.id, surface)

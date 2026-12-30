@@ -2,7 +2,7 @@ import type { Options } from '../types'
 
 const title = (name: string) => name.charAt(0).toUpperCase() + name.slice(1)
 
-export const OPTIONS: Options = { pauseAt: 0, remindAfter: 10, shortcut: 'ctrl+option+n', byProject: false, shown: 0 }
+export const OPTIONS: Options = { pauseAt: 0, remindAfter: 10, shortcut: 'ctrl+option+n', byProject: false, shown: 0, select: false, newChat: false, folderOrder: [], ignored: [], keepOrder: false, alert: 'circle', sortBy: 'folder', colorBy: false, colorHeader: true, colorRows: true, colorPills: true, folderColors: {} }
 
 const MODIFIERS: Record<string, number> = { cmd: 256, command: 256, shift: 512, option: 2048, alt: 2048, opt: 2048, ctrl: 4096, control: 4096 }
 // macOS numbers the keys by their place on the keyboard.

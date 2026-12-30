@@ -6,13 +6,16 @@ import { jump } from './actions'
 import { CHROME, PLAN_TOOL, activityFrom, planAfter, progressOf, tabFrom } from './notes'
 import type { Activity, Plan } from './notes'
 import { keyOf, waitForKey } from './options'
-import { LISTEN, PERIOD, TICK, begin, draw, follow, halt, hasNoJob, keepArchived, look, markStopped, optionsOf, pauseOf, publish, release, report, requestFor, spend } from './store'
+import { move, moving } from './menu'
+import { holds, values } from './state'
+import { LISTEN, PERIOD, TICK, begin, draw, follow, halt, hasNoJob, heed, keepArchived, look, markStopped, optionsOf, pauseOf, publish, release, report, reveal, requestFor, spend } from './store'
 import type { Sound } from './store'
 
 // How long after its last action in Chrome a session still counts as using it.
 const CHROME_REST = 30 * TICK
-// The longest the engine lets a command run is ten minutes.
-const HOLD = 590
+// A little longer than the app waits for an answer. Not much: a session whose reply ends in this time stays busy for a minute more.
+const HOLD = 150
+const MOVE_TOOL = 'mcp__ccd_directory__change_directory'
 const SOUND = { ask: 'Submarine', done: 'Glass' }
 // Who may wake a paused session: the person, by typing in it, here or in Remote Control. Not a job that ends, a schedule,
 // another session or the app, whose messages come as `sdk`.
@@ -64,6 +67,7 @@ export const register: Register = (on, options) => {
       isMoving = true
       return next(e)
     }
+    if (e.tool === MOVE_TOOL) moving.isAsked = true
     const call = e as unknown as Record<string, unknown>
     const activity = { ...activityFrom(e.tool, call), isAgent: e.tool === 'Agent' }
     // Between two steps in Chrome it is still at work there.
@@ -146,7 +150,11 @@ export const register: Register = (on, options) => {
     listen()
     void bind().catch(() => {})
     // What changed while it was not on screen.
-    if (host) await look($)
+    if (host) {
+      await look($)
+      await heed($)
+    }
+    void reveal($).catch(() => {})
     return result
   })
 
@@ -155,6 +163,8 @@ export const register: Register = (on, options) => {
     isShown = (await $.session.surfaces()).length > 0
     listen()
     void bind().catch(() => {})
+    // It may have finished while the person was looking at it.
+    if (host) await heed($).catch(() => {})
     return result
   })
 
@@ -166,6 +176,9 @@ export const register: Register = (on, options) => {
       running = []
       turnId = undefined
       isChrome = false
+      // The app only moves a session at rest, and tries for seven seconds. The list goes back to the top, just this once.
+      if (moving.isAsked) for (const answer of holds) answer()
+      moving.isAsked = false
       if (isStopped && host) await markStopped($, host, true).catch(() => {})
       wake()
     }
@@ -174,10 +187,17 @@ export const register: Register = (on, options) => {
 
   // The engine takes the bar to be 15 lines high, always. In a lower one it finds nothing to scroll, and the app puts the list
   // back at the top as soon as it hears so. Until then the list stays where the person left it, so the answer waits. The app
-  // gives up on an answer after a minute or two and asks again at the next scroll: a session can have several of these commands.
-  // shortcut: left alone for ten minutes, the list goes back to the top. Until the engine knows how high a bar really is.
+  // gives up on an answer after a minute or two, and then leaves the list alone. The settings and the Later list are as high as
+  // what is in them: there the answer is right.
   on('ui.scroll', { component: 'AbovePrompt' }, async ($, e, next) => {
-    if (e.origin.kind === 'person' && (await optionsOf($)).shown > 0) await $.process.run(['sleep', String(HOLD)], { timeoutMs: (HOLD + 5) * 1000 }).catch(() => {})
+    if (e.origin.kind !== 'person' || (await optionsOf($)).shown === 0 || (await values($)).view !== '') return next(e)
+    const wait = $.process.spawn({ argv: ['sleep', String(HOLD)] })
+    let answer = () => {}
+    const asked = new Promise<void>(done => (answer = done))
+    holds.add(answer)
+    await Promise.race([asked, (async () => { for await (const _ of wait); })().catch(() => {})])
+    holds.delete(answer)
+    void wait.return(undefined as never).catch(() => {})
     return next(e)
   })
 
@@ -225,8 +245,9 @@ export const register: Register = (on, options) => {
             void $.prompt.submit({ text: RESUME, asUser: true }).catch(() => (isResuming = false))
           }
           const asked = await requestFor($, me)
+          if (asked?.folder) void move($, me, asked.folder).catch(() => {})
           // It waits for a turn that runs.
-          if (asked) void $.prompt.submit({ text: asked, asUser: true }).catch(() => {})
+          else if (asked) void $.prompt.submit({ text: asked.text, asUser: true }).catch(() => {})
           if (isChrome && running.length === 0 && (await $.clock.now()) - chromeAt > CHROME_REST) isChrome = false
           const isOver = turnId === undefined && running.length === 0
           if (!isOver) idle = 0
